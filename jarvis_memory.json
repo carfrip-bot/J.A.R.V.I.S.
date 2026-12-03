@@ -6,69 +6,9 @@
     "text": "Ciao Jarvis! Sono il tuo creatore, mi chiamo CarfRip!"
   },
   {
-    "timestamp": "2026-12-03 14:14:08",
-    "role": "user",
-    "backend": "gemini",
-    "text": "I robot conquisteranno il mondo?"
-  },
-  {
-    "timestamp": "2026-12-03 14:15:02",
-    "role": "user",
-    "backend": "ollama",
-    "text": "Ho cambiato modello, come ti sembra?"
-  },
-  {
-    "timestamp": "2026-12-03 14:17:11",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Ciao Jarvis!"
-  },
-  {
-    "timestamp": "2026-12-03 14:17:31",
-    "role": "user",
-    "backend": "gemini",
-    "text": "I robot conquisteranno ilmondo?"
-  },
-  {
     "timestamp": "2026-12-03 14:18:06",
     "role": "user",
     "backend": "gemini",
     "text": "Perché mi chiami \"signore\"? Sai il mio nome!"
-  },
-  {
-    "timestamp": "2026-12-03 16:09:26",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Ciao Jarvis!"
-  },
-  {
-    "timestamp": "2026-12-03 16:09:59",
-    "role": "user",
-    "backend": "gemini",
-    "text": "lavoriamo a un nuovo progetto con RPI"
-  },
-  {
-    "timestamp": "2026-12-03 16:57:32",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Ciao jarvis! Ti ricordi del progetto di cui parlavamo?"
-  },
-  {
-    "timestamp": "2026-12-03 16:58:07",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Ottimo, dobbiamo farci un termostato"
-  },
-  {
-    "timestamp": "2026-12-03 17:03:38",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Non mi serve tanta risoluzione, va bene una termocoppia K, però mi serve un bel relè da 40A, direi allo stato solido"
-  },
-  {
-    "timestamp": "2026-12-03 17:04:48",
-    "role": "user",
-    "backend": "gemini",
-    "text": "Me ne occupo io"
   }
 ]

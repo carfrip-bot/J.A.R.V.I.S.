@@ -1,32 +1,35 @@
-import os
+"""Memoria persistente globale (stesso formato JSON della versione precedente)."""
+
 import json
+import os
 from datetime import datetime
-from config import MEMORY_FILE
+
+from .config import MEMORY_FILE
 
 
 class MemoryStore:
-    """Gestisce la memoria persistente globale condivisa tra tutte le chat e i modelli."""
-
-    def __init__(self, path: str = MEMORY_FILE):
+    def __init__(self, path=MEMORY_FILE):
         self.path = path
         self.facts: list[dict] = self._load()
 
     def _load(self) -> list[dict]:
-        if not os.path.exists(self.path):
+        if not self.path.exists():
             return []
         try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data if isinstance(data, list) else []
-        except Exception:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            # Conserva il file corrotto invece di sovrascriverlo al prossimo salvataggio.
+            os.replace(self.path, self.path.with_suffix(".corrupt.json"))
             return []
 
     def save(self):
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump(self.facts, f, ensure_ascii=False, indent=2)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.facts, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
 
     def add_entry(self, text: str, role: str = "user", backend: str = "local"):
-        cleaned = " ".join(text.strip().split())
+        cleaned = " ".join(text.split())
         if not cleaned:
             return
         if self.facts and self.facts[-1].get("text") == cleaned and self.facts[-1].get("role") == role:
@@ -46,25 +49,11 @@ class MemoryStore:
     def count(self) -> int:
         return len(self.facts)
 
-    def format_archive_preview(self, limit: int = 30) -> str:
-        if not self.facts:
-            return "Nessun ricordo salvato in memoria."
-        items = self.facts[-limit:]
-        lines = []
-        for idx, item in enumerate(items, start=max(1, len(self.facts) - len(items) + 1)):
-            ts = item.get("timestamp", "")
-            backend = item.get("backend", "")
-            text = item.get("text", "")
-            lines.append(f"{idx}. [{ts} | {backend}] {text}")
-        return "\n".join(lines)
-
     def build_system_prompt(self, base_prompt: str, max_items: int = 50) -> str:
         if not self.facts:
             return base_prompt
-        recent = self.facts[-max_items:]
         lines = "\n".join(
-            f"- [{item.get('timestamp', '')}] {item.get('text', '')}"
-            for item in recent
+            f"- [{item.get('timestamp', '')}] {item.get('text', '')}" for item in self.facts[-max_items:]
         )
         return (
             f"{base_prompt}\n\n"

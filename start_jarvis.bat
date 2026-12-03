@@ -7,13 +7,20 @@ set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
 
 if not exist "%VENV_PY%" (
     echo [ERRORE] Ambiente virtuale "%VENV_DIR%" non trovato in "%~dp0".
-    echo Crealo prima con: py -3.10 -m venv .jarvis_venv
+    echo Crealo prima con: py -3.12 -m venv .jarvis_venv
+    echo poi: .jarvis_venv\Scripts\python.exe -m pip install -r requirements.txt
     pause
     exit /b 1
 )
 
-echo Avvio J.A.R.V.I.S. HUD tramite %VENV_DIR%...
-"%VENV_PY%" main.py
+"%VENV_PY%" -c "import aiohttp, psutil, supertonic, faster_whisper" >nul 2>&1
+if errorlevel 1 (
+    echo Installo le dipendenze mancanti...
+    "%VENV_PY%" -m pip install -r requirements.txt
+)
+
+echo Avvio J.A.R.V.I.S. HUD...
+"%VENV_PY%" main.py %*
 if errorlevel 1 (
     echo.
     echo [ERRORE] L'applicazione si e' chiusa con un codice di errore.

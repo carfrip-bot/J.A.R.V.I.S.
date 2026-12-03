@@ -1,8 +1,12 @@
-# --- Ambienti virtuali e dipendenze ---
-.jarvis_venv/Lib/
+# --- Ambienti virtuali e cache ---
+.jarvis_venv/
+__pycache__/
 
-# --- Dati locali / memoria runtime (opzionale: rimuovi se vuoi versionarli) ---
+# --- Dati locali: memoria, impostazioni e chiavi API ---
 jarvis_memory.json
+jarvis_memory.tmp
+jarvis_memory.corrupt.json
+jarvis_settings.json
 *.sqlite
 *.sqlite-journal
 *.db

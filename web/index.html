@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J.A.R.V.I.S. HUD</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%232aa8ff' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23bfeaff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<svg class="defs" aria-hidden="true">
+  <!-- Armatura in stile Mark III: si disegna metà figura e la si specchia.
+       .plate = parti "rosse" della livrea, .trim = parti "oro", in tonalità della GUI. -->
+  <symbol id="armor" viewBox="0 0 150 266">
+    <g id="armor-half" stroke="currentColor" stroke-width="1" stroke-linejoin="round">
+      <g class="plate">
+        <path d="M75 3C63 3 56 11 56 23l1 10 6 9 7 3h5"/>
+        <path d="M75 56H58l-13 3-3 12 5 16 11 6 9-3 8 2"/>
+        <path d="M46 55c-13-4-24 4-25 18l1 12 15-3 6-10 2-13Z"/>
+        <path d="M20 118l17 1-2 14-5 24-13-1-6-24 3-9Z"/>
+        <path d="M17 157h13l3 11-3 11-4 1-1-6-3 7-5-2-2-12Z"/>
+        <path d="M47 88l5 20 7-1-2-13Z"/>
+        <path d="M75 146l-6 3-7-13-10-2 2-9h21"/>
+        <path d="M53 190l7-4 8 4-1 11-7 6-7-6Z"/>
+        <path d="M51 202l9 8 8-8 2 20-5 24H49l-5-24Z"/>
+        <path d="M48 248h18l2 9 1 7H41l2-8Z"/>
+      </g>
+      <g class="trim">
+        <path d="M75 11h-5l-4-2-4 8v10l3 5 1 7 5 4h4"/>
+        <path d="M24 87l14-3-2 12-2 15-13-1-1-13Z"/>
+        <path d="M57 93l4 2 3 27-9 1-3-16Z"/>
+        <path d="M50 143l9 5 4-10 9 11-2 23-4 15-13 1-6-18Z"/>
+        <path d="M53 125l-6 16 9 6 6-11Z"/>
+      </g>
+      <g class="plate">
+        <path d="M75 101H62l-1-6 7-3h7M75 112H63l-1-8h13M75 122H64l-1-7h12"/>
+        <circle cx="28" cy="115" r="4.5"/>
+      </g>
+      <g fill="none" class="seam">
+        <path d="M67 45l-1 7h9M66 50l-15 5 7 4h17M56 59l9 8h10M48 66l8 14 12 4"/>
+        <path d="M24 70c5-7 13-10 21-8M23 78l17-4M25 94l11-1M16 134l15 3M23 122l-1 30M18 168h13"/>
+        <path d="M55 153l4 30M65 152l-3 18M56 212l1 31M65 216l-3 22M47 257h20M70 141l5 3"/>
+        <path d="M57 24l-3 2v8l4 2M69 36h6M70 39l5 .5M66 12l9 2"/>
+      </g>
+      <path class="eye" d="M64 22.500l8 1.8-.6 2.6-6.600-.9Z"/>
+      <circle class="eye" cx="24.500" cy="165" r="2.2"/>
+    </g>
+    <use href="#armor-half" transform="matrix(-1 0 0 1 150 0)"/>
+    <circle cx="75" cy="73" r="9.5" fill="#04162f" stroke="currentColor" stroke-width="1.5"/>
+    <circle class="chest" cx="75" cy="73" r="5.5"/>
+  </symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Zm-6 9a6 6 0 0 0 12 0M12 18v3M9 21h6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7Z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4ZM8 9h8M8 12h5"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 12-5l2 2M19 4v5h-5M19 12a7 7 0 0 1-12 5l-2-2M5 20v-5h5"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M7 7h10v10H7ZM10 10h4v4h-4ZM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 5h4v4h-4ZM7 15h4v4H7Z"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M6 7h12l-1 13H7ZM4 7h16M9 7V4h6v3M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6ZM11 14l9-10"/></symbol>
+</svg>
+
+<main id="stage">
+  <canvas id="reactor" aria-hidden="true"></canvas>
+
+  <header>
+    <span class="hdr" style="left:62px">JARVIS OS Ver. <span id="version">3.0</span></span>
+    <span class="hdr" style="left:196px">STATUS: <b id="link-status">CONNESSIONE</b></span>
+    <span class="hdr" style="left:1022px">DATA: <b id="date">--/--/----</b></span>
+    <span class="hdr" style="left:1150px">ORA: <b id="time">--:--:--</b></span>
+    <div class="topline"></div>
+    <h1>JARVIS</h1>
+    <p class="subtitle">JUST A RATHER VERY INTELLIGENT SYSTEM</p>
+  </header>
+
+  <!-- colonna sinistra -->
+  <section class="panel" style="left:32px;top:53px;width:270px;height:95px">
+    <h2>DIAGNOSTICA SISTEMA</h2>
+    <svg class="abs spin-slow" style="left:18px;top:35px" width="44" height="44" viewBox="0 0 44 44">
+      <circle cx="22" cy="22" r="19" class="ring-bg"/><circle cx="22" cy="22" r="19" class="ring" stroke-dasharray="80 40"/>
+    </svg>
+    <svg class="abs" style="left:26px;top:48px" width="28" height="18" viewBox="0 0 28 18"><path d="M0 10h7l3-8 5 15 4-10 2 3h7" class="line"/></svg>
+    <div class="abs big" style="left:78px;top:36px" id="health">--%</div>
+    <div class="abs tiny" style="left:79px;top:68px">INTEGRITÀ SISTEMA</div>
+    <svg class="abs" style="left:190px;top:14px" width="72" height="72" viewBox="0 0 72 72">
+      <g class="rot"><circle cx="36" cy="36" r="33" class="ring" stroke-dasharray="40 12 90 20" /></g>
+      <g class="rot rev"><circle cx="36" cy="36" r="26" class="ring-thick" stroke-dasharray="30 11"/></g>
+      <g class="rot fast"><circle cx="36" cy="36" r="17" class="ring" stroke-dasharray="26 8"/></g>
+      <circle cx="36" cy="36" r="8" class="ring"/>
+    </svg>
+  </section>
+
+  <section class="panel" style="left:32px;top:167px;width:270px;height:119px">
+    <h2>USO CPU <small id="cpu-total"></small></h2>
+    <div id="cpu-bars" class="bars" style="top:30px;height:84px"></div>
+  </section>
+
+  <section class="panel" style="left:32px;top:304px;width:270px;height:83px">
+    <h2>USO MEMORIA</h2>
+    <div class="bars" style="top:30px;height:46px">
+      <div class="bar" id="m-ram"><span>RAM</span><i><u></u></i><em>--</em></div>
+      <div class="bar" id="m-swap"><span>SWAP</span><i><u></u></i><em>--</em></div>
+    </div>
+  </section>
+
+  <section class="panel" style="left:32px;top:406px;width:270px;height:131px">
+    <h2>STATO DI RETE</h2>
+    <dl class="rows" style="left:20px;top:31px;width:232px">
+      <div><dt>UPLINK</dt><dd id="up">--</dd></div>
+      <div><dt>DOWNLINK</dt><dd id="down">--</dd></div>
+    </dl>
+    <canvas id="netgraph" class="abs" style="left:18px;top:72px;width:236px;height:50px"></canvas>
+  </section>
+
+  <section class="panel" style="left:32px;top:556px;width:270px;height:106px">
+    <h2>AMBIENTE <small id="env-place"></small></h2>
+    <div class="bars env" style="top:31px;height:68px">
+      <div class="bar" id="e-temp"><span>TEMP</span><i><u></u></i><em>--</em></div>
+      <div class="bar" id="e-hum"><span>UMIDITÀ</span><i><u></u></i><em>--</em></div>
+      <div class="bar" id="e-press"><span>PRESSIONE</span><i><u></u></i><em>--</em></div>
+    </div>
+    <button id="env-setup" class="link-btn">Imposta la città per il meteo</button>
+  </section>
+
+  <!-- pannelli attorno al reattore -->
+  <section class="panel mini" style="left:332px;top:86px;width:104px;height:79px">
+    <h3>ALIMENTAZIONE</h3>
+    <div class="num" id="power">--</div>
+    <div class="tiny" id="power-note">IN ATTESA</div>
+  </section>
+  <section class="panel mini" style="left:332px;top:167px;width:104px;height:75px">
+    <h3>NUCLEO VOCALE</h3>
+    <div class="num" id="core-voice">--</div>
+    <div class="tiny" id="core-voice-note">AVVIO</div>
+  </section>
+  <section class="panel mini" style="left:840px;top:87px;width:108px;height:49px">
+    <h3>UPTIME SISTEMA</h3>
+    <div class="num sm" id="uptime">--:--:--:--</div>
+  </section>
+  <section class="panel mini" style="left:840px;top:138px;width:108px;height:48px">
+    <h3>PROCESSI ATTIVI</h3>
+    <div class="num sm" id="processes">---</div>
+  </section>
+  <section class="panel mini" style="left:840px;top:188px;width:108px;height:49px">
+    <h3>ERRORI RILEVATI</h3>
+    <div class="num sm" id="errors">0</div>
+  </section>
+
+  <!-- ologrammi -->
+  <svg class="holo" style="left:332px;top:564px" width="82" height="82" viewBox="0 0 82 82">
+    <circle cx="41" cy="41" r="34" class="globe-fill"/>
+    <g class="line dim" id="globe-lines">
+      <path d="M7 41h68M11 25h60M11 57h60"/>
+    </g>
+    <g id="meridians" class="line dim"></g>
+    <circle cx="41" cy="41" r="34" class="line"/>
+  </svg>
+
+  <!-- registro eventi -->
+  <section class="panel mini ticker" style="left:860px;top:546px;width:90px;height:100px">
+    <ul id="ticker"></ul>
+  </section>
+
+  <!-- stato e comandi -->
+  <section class="panel status" style="left:456px;top:540px;width:366px;height:86px">
+    <h3>STATO SISTEMA</h3>
+    <div id="status-text" role="status">AVVIO IN CORSO</div>
+    <p id="caption"></p>
+    <div id="meter" aria-hidden="true"></div>
+  </section>
+
+  <form id="composer" style="left:456px;top:632px;width:366px">
+    <button type="button" id="mic-btn" class="round" title="Parla (Spazio)" aria-label="Parla"><svg><use href="#i-mic"/></svg></button>
+    <input id="prompt" autocomplete="off" maxlength="4000" placeholder="Scrivi un comando, Signore…" aria-label="Comando">
+    <button type="submit" class="round" title="Invia" aria-label="Invia"><svg><use href="#i-send"/></svg></button>
+  </form>
+
+  <!-- colonna destra -->
+  <section class="panel right-col" style="left:978px;top:47px;width:270px;height:168px">
+    <h2>MODULI ATTIVI</h2>
+    <div class="module" style="top:30px"><svg><use href="#i-chat"/></svg><b>MODELLO IA</b><small id="mod-llm-sub">--</small><em id="mod-llm">--</em></div>
+    <div class="module" style="top:63px"><svg><use href="#i-voice"/></svg><b>SINTESI VOCALE</b><small id="mod-tts-sub">--</small><em id="mod-tts">--</em></div>
+    <div class="module" style="top:96px"><svg><use href="#i-mic"/></svg><b>ASCOLTO</b><small id="mod-stt-sub">it-IT</small><em id="mod-stt">--</em></div>
+    <div class="module" style="top:129px"><svg><use href="#i-memory"/></svg><b>MEMORIA</b><small>PERSISTENTE</small><em id="mod-mem">0</em></div>
+  </section>
+
+  <section class="panel right-col" style="left:978px;top:233px;width:270px;height:270px">
+    <h2>DIAGNOSTICA ARMATURA</h2>
+    <div class="abs tiny" style="right:14px;top:30px">MARK III</div>
+    <svg class="abs" style="left:14px;top:30px;color:#38b6ff" width="116" height="206"><use href="#armor"/></svg>
+    <dl class="rows suit" style="left:142px;top:52px;width:114px">
+      <div><dt>REATTORE</dt><dd id="s-reactor">100%</dd></div>
+      <div><dt>PROCESSORE</dt><dd id="s-cpu">--</dd></div>
+      <div><dt>MEM. LIBERA</dt><dd id="s-ram">--</dd></div>
+      <div><dt>DISCO LIBERO</dt><dd id="s-disk">--</dd></div>
+      <div><dt>GPU</dt><dd id="s-gpu">--</dd></div>
+      <div><dt>GPU TEMP</dt><dd id="s-temp">--</dd></div>
+    </dl>
+    <div class="suit-foot" id="suit-foot">IN ATTESA DI TELEMETRIA</div>
+  </section>
+
+  <section class="panel right-col" style="left:978px;top:522px;width:270px;height:148px">
+    <h2>TEMPI DI RISPOSTA</h2>
+    <svg class="abs radar" style="left:14px;top:34px" width="104" height="104" viewBox="0 0 104 104">
+      <circle cx="52" cy="52" r="49" class="ring-thick" stroke-dasharray="46 14 20 14"/>
+      <circle cx="52" cy="52" r="38" class="line dim"/><circle cx="52" cy="52" r="24" class="line dim"/><circle cx="52" cy="52" r="10" class="line dim"/>
+      <path d="M52 8v88M8 52h88" class="line dim"/>
+      <g class="sweep"><path d="M52 52L52 14A38 38 0 0 1 82 29Z" class="glowfill"/><path d="M52 52L82 29" class="line"/></g>
+      <circle cx="52" cy="52" r="3" fill="#bfeaff"/>
+    </svg>
+    <dl class="rows" style="left:132px;top:40px;width:124px">
+      <div><dt>1° TOKEN</dt><dd id="t-token">--</dd></div>
+      <div><dt>1ª VOCE</dt><dd id="t-voice">--</dd></div>
+      <div><dt>SINTESI</dt><dd id="t-synth">--</dd></div>
+      <div><dt>MOTORE</dt><dd id="t-engine">--</dd></div>
+    </dl>
+  </section>
+
+  <!-- registro conversazione -->
+  <aside id="log" class="panel" style="left:962px;top:47px;width:300px;height:623px" hidden>
+    <h2>REGISTRO CONVERSAZIONE</h2>
+    <button type="button" class="close" data-close-log aria-label="Chiudi">×</button>
+    <div id="messages"></div>
+  </aside>
+
+  <!-- barra comandi -->
+  <nav>
+    <span class="dockline" style="left:52px;width:262px"></span>
+    <button data-action="mic" title="Parla (Spazio)"><svg><use href="#i-mic"/></svg></button>
+    <button data-action="stop" title="Ferma tutto (Esc)"><svg><use href="#i-stop"/></svg></button>
+    <button data-action="log" title="Registro conversazione" aria-pressed="false"><svg><use href="#i-chat"/></svg></button>
+    <button data-action="loop" title="Conversazione continua" aria-pressed="false"><svg><use href="#i-loop"/></svg></button>
+    <button data-action="voice" title="Risposta vocale" aria-pressed="true"><svg><use href="#i-voice"/></svg></button>
+    <button data-action="memory" title="Memoria persistente"><svg><use href="#i-memory"/></svg></button>
+    <button data-action="settings" title="Impostazioni"><svg><use href="#i-gear"/></svg></button>
+    <button data-action="reset" title="Azzera conversazione (la memoria resta)"><svg><use href="#i-reset"/></svg></button>
+    <button data-action="fullscreen" title="Schermo intero"><svg><use href="#i-full"/></svg></button>
+    <span class="dockline" style="left:966px;width:262px"></span>
+  </nav>
+
+  <div id="toast" role="alert" hidden></div>
+</main>
+
+<dialog id="settings-dialog">
+  <form method="dialog" id="settings-form">
+    <h2>CONFIGURAZIONE</h2>
+    <div class="grid">
+      <label>Motore IA
+        <select name="provider"><option value="ollama">Locale · Ollama</option><option value="gemini">Cloud · Gemini</option></select>
+      </label>
+      <label>Modello
+        <input name="model" list="model-list" required>
+        <datalist id="model-list"></datalist>
+      </label>
+      <label>Sintesi vocale
+        <select name="tts_engine">
+          <option value="supertonic">Supertonic 3 · locale, naturale</option>
+          <option value="piper">Piper · locale, leggerissimo</option>
+          <option value="cartesia">Cartesia · cloud, chiave gratuita</option>
+        </select>
+      </label>
+      <label>Voce
+        <select name="voice"></select>
+      </label>
+      <label>Velocità <output name="speed_out"></output>
+        <input type="range" name="speed" min="0.8" max="1.5" step="0.05">
+      </label>
+      <label>Qualità sintesi locale
+        <select name="quality">
+          <option value="5">Rapida (PC modesti)</option>
+          <option value="8">Bilanciata</option>
+          <option value="12">Massima</option>
+        </select>
+      </label>
+      <label>Chiave API Gemini <span data-has="gemini_api_key"></span>
+        <input type="password" name="gemini_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      </label>
+      <label>Chiave API Cartesia <span data-has="cartesia_api_key"></span>
+        <input type="password" name="cartesia_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      </label>
+      <label class="wide check"><input type="checkbox" name="wake_enabled">
+        <span>Attivazione vocale (wake-word) · riconosciuta in locale, il microfono resta aperto</span>
+      </label>
+      <label class="wide">Frasi di attivazione (separate da virgola)
+        <input name="wake_phrases" maxlength="200" placeholder="ciao jarvis, svegliati jarvis">
+      </label>
+      <label class="wide">Città per il meteo (inviata a Open-Meteo; vuoto = disattivato)
+        <input name="city" placeholder="es. Macerata">
+      </label>
+    </div>
+    <p class="form-error" id="settings-error"></p>
+    <menu>
+      <button type="button" id="test-voice">Salva e prova la voce</button>
+      <span></span>
+      <button value="cancel" formnovalidate>Annulla</button>
+      <button value="save" class="primary">Salva</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="memory-dialog">
+  <h2>MEMORIA PERSISTENTE</h2>
+  <p class="tiny">Resta attiva dopo l'azzeramento della conversazione e tra modelli diversi.</p>
+  <ol id="memory-list"></ol>
+  <menu>
+    <button type="button" class="danger" id="memory-wipe">Cancella tutta la memoria</button>
+    <span></span>
+    <button type="button" id="memory-close">Chiudi</button>
+  </menu>
+</dialog>
+
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

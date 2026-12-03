@@ -1,0 +1,624 @@
+import { Reactor } from "./reactor.js";
+import { Listener, Player } from "./voice.js";
+import { WakeMic } from "./wake.js";
+
+const $ = (selector) => document.querySelector(selector);
+const setText = (id, text) => { document.getElementById(id).textContent = text; };
+
+const STATUS = {
+  idle: "TUTTI I SISTEMI OPERATIVI",
+  listening: "IN ASCOLTO",
+  thinking: "ELABORAZIONE IN CORSO",
+  speaking: "J.A.R.V.I.S. STA PARLANDO",
+  error: "ANOMALIA RILEVATA",
+  offline: "SERVER NON RAGGIUNGIBILE",
+};
+
+const app = {
+  socket: null,
+  info: null,
+  turn: Date.now() % 1_000_000,
+  generating: false,
+  state: "idle",
+  errors: 0,
+  bubble: null,
+  voice: true,
+  loop: false,
+  netHistory: [],
+};
+
+const reactor = new Reactor($("#reactor"));
+const player = new Player(() => settle());
+let listenPulse = 0;
+
+// ---------------------------------------------------------------- scala del palco
+function fit() {
+  const scale = Math.min(innerWidth / 1280, innerHeight / 720);
+  document.documentElement.style.setProperty("--scale", scale);
+  reactor.resize(scale);
+}
+addEventListener("resize", fit);
+fit();
+
+// ---------------------------------------------------------------- stato
+function setState(state, label) {
+  app.state = state;
+  reactor.state = state === "offline" ? "error" : state;
+  setText("status-text", label || STATUS[state]);
+  document.body.classList.toggle("listening", state === "listening");
+}
+
+function caption(text) {
+  const span = document.createElement("span");
+  span.textContent = text;
+  $("#caption").replaceChildren(span);
+}
+
+// Decide cosa fare quando finisce di parlare o di generare.
+function settle() {
+  if (app.generating || player.busy) {
+    if (!player.busy) setState("thinking");
+    return;
+  }
+  if (app.state === "listening" || app.state === "error") return;
+  setState("idle");
+  if (app.loop) setTimeout(() => app.loop && !app.generating && !player.busy && startListening(), 350);
+}
+
+function log(message, bad = false) {
+  const item = document.createElement("li");
+  item.textContent = message;
+  item.classList.toggle("bad", bad);
+  const list = $("#ticker");
+  list.append(item);
+  while (list.children.length > 9) list.firstChild.remove();
+}
+
+let toastTimer;
+function toast(message) {
+  const box = $("#toast");
+  box.textContent = message;
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, 7000);
+}
+
+function reportError(message) {
+  setText("errors", ++app.errors);
+  log("ERR " + message, true);
+  toast(message);
+}
+
+// Il reattore pulsa con il volume reale della voce; in ascolto con le parole riconosciute.
+reactor.source = () => {
+  listenPulse *= 0.93;
+  if (player.playing) {
+    if (app.state !== "speaking" && app.state !== "listening") setState("speaking");
+    return player.level();
+  }
+  if (app.state === "listening") return 0.1 + listenPulse + 0.05 * Math.sin(performance.now() / 180);
+  return 0;
+};
+
+const meter = $("#meter");
+for (let i = 0; i < 28; i++) meter.append(document.createElement("i"));
+setInterval(() => {
+  const head = Math.floor(performance.now() / 45) % 28;
+  const live = app.state === "speaking" || app.state === "listening";
+  const lit = live ? Math.round(reactor.level * 28) : app.state === "idle" ? 28 : 0;
+  [...meter.children].forEach((segment, i) => {
+    // in elaborazione scorre un blocco di 7 segmenti
+    segment.classList.toggle("on", app.state === "thinking" ? (i - head + 28) % 28 < 7 : i < lit);
+  });
+}, 60);
+
+// ---------------------------------------------------------------- conversazione
+function addMessage(role, text = "") {
+  const element = document.createElement("div");
+  element.className = `msg ${role}`;
+  element.textContent = text;
+  const box = $("#messages");
+  box.append(element);
+  box.scrollTop = box.scrollHeight;
+  return element;
+}
+
+function send(payload) {
+  if (app.socket?.readyState !== WebSocket.OPEN) {
+    reportError("Collegamento al server assente.");
+    return false;
+  }
+  app.socket.send(JSON.stringify(payload));
+  return true;
+}
+
+function silence() {
+  player.stop();
+  listener.cancel();
+  app.generating = false;
+  app.turn++; // i messaggi in ritardo del turno precedente vengono ignorati
+  if (app.bubble && !app.bubble.textContent) app.bubble.remove();
+  app.bubble = null;
+}
+
+function submit(text) {
+  text = text.trim();
+  if (!text) return;
+  player.unlock();
+  silence();
+  if (!send({ type: "prompt", turn: app.turn, text, voice: app.voice })) return;
+  addMessage("user", text);
+  app.bubble = addMessage("assistant");
+  app.generating = true;
+  caption(text);
+  setText("t-token", "--");
+  setText("t-voice", "--");
+  setState("thinking");
+}
+
+function endLoop() {
+  app.loop = false;
+  $('[data-action="loop"]').setAttribute("aria-pressed", "false");
+}
+
+function stopAll() {
+  endLoop();
+  silence();
+  send({ type: "stop" });
+  caption("");
+  setState("idle", "SISTEMA IN STANDBY");
+}
+
+// ---------------------------------------------------------------- voce in ingresso
+const listener = new Listener({
+  onStart: () => { setState("listening"); caption("Parli pure, Signore…"); },
+  onPartial: (text) => { listenPulse = 0.45; caption(text); },
+  onResult: (text) => submit(text),
+  onError: (message, code) => {
+    endLoop(); // dopo un silenzio o un errore la conversazione continua si ferma
+    if (code === "no-speech") caption(message);
+    else reportError(message);
+  },
+  onEnd: () => { if (app.state === "listening") setState("idle"); },
+});
+
+function startListening() {
+  if (!Listener.supported) {
+    reportError("Questo browser non supporta il riconoscimento vocale: usa Chrome o Edge.");
+    return;
+  }
+  player.unlock();
+  if (app.generating || player.busy) {
+    silence();
+    send({ type: "stop" });
+  }
+  listener.start();
+}
+
+function toggleListening() {
+  if (listener.active) {
+    listener.cancel();
+    setState("idle", "ASCOLTO ANNULLATO");
+  } else {
+    startListening();
+  }
+}
+
+// ---------------------------------------------------------------- wake-word
+const wakeMic = new WakeMic({
+  // Mai mentre J.A.R.V.I.S. parla o sta già ascoltando: si sentirebbe da solo.
+  canListen: () => !listener.active && !app.generating && !player.busy && !document.querySelector("dialog[open]"),
+  onSegment: (pcm) => app.socket?.readyState === WebSocket.OPEN && app.socket.send(pcm),
+  onBlocked: () => caption("Clicchi una volta per attivare la wake-word."),
+  onError: (message) => reportError(message),
+});
+
+function updateWake(data) {
+  const status = data.wake_status;
+  const phrase = data.settings.wake_phrases.split(",")[0].trim();
+  if (status === "ready") {
+    if (!wakeMic.wanted) caption(`Per attivarmi dica «${phrase}».`);
+    wakeMic.start();
+  } else {
+    wakeMic.stop();
+  }
+  const label = { ready: "IN ATTESA", loading: "CARICA…", error: "ERRORE" }[status];
+  setText("mod-stt", label || (Listener.supported ? "PRONTO" : "NON DISP."));
+  setText("mod-stt-sub", status === "off" ? "it-IT" : `«${phrase}»`);
+  $("#mod-stt").classList.toggle("warn", status === "error" || !Listener.supported);
+}
+
+// ---------------------------------------------------------------- messaggi dal server
+const ms = (value) => (value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${value} ms`);
+
+const handlers = {
+  info(data) {
+    app.info = data;
+    const s = data.settings;
+    setText("version", data.version);
+    setText("mod-llm", s.provider === "gemini" ? (s.has_gemini_api_key ? "CLOUD" : "NO KEY") : "LOCALE");
+    $("#mod-llm").classList.toggle("warn", s.provider === "gemini" && !s.has_gemini_api_key);
+    setText("mod-llm-sub", data.model);
+    const engines = { supertonic: "SUPERTONIC", piper: "PIPER", cartesia: "CARTESIA" };
+    setText("mod-tts", engines[s.tts_engine]);
+    setText("mod-tts-sub", s.tts_engine === "cartesia" ? "cloud" : "locale · cpu");
+    setText("mod-mem", data.memory_count);
+    const ready = data.voice_status !== "loading";
+    setText("core-voice", ready ? "100%" : "…");
+    setText("core-voice-note", { loading: "CARICAMENTO", ready: "STABILE", fallback: "RIPIEGO" }[data.voice_status]);
+    updateWake(data);
+  },
+
+  wake(data) {
+    if (!wakeMic.canListen()) return;
+    player.chime();
+    log("wake-word");
+    // Da qui la conversazione prosegue senza ripetere la frase; un silenzio la chiude.
+    app.loop = true;
+    $('[data-action="loop"]').setAttribute("aria-pressed", "true");
+    if (data.command) submit(data.command); // frase e comando detti tutti d'un fiato
+    else setTimeout(startListening, 220);
+  },
+
+  history({ messages }) {
+    $("#messages").replaceChildren();
+    app.bubble = null;
+    for (const m of messages) addMessage(m.role, m.content);
+  },
+
+  first_token(data) {
+    setText("t-token", ms(data.ms));
+    log("llm " + ms(data.ms));
+  },
+
+  delta(data) {
+    if (!app.bubble) return;
+    app.bubble.textContent += data.text;
+    $("#messages").scrollTop = $("#messages").scrollHeight;
+    if (!app.voice) caption(app.bubble.textContent.slice(-90));
+  },
+
+  audio(data) {
+    if (data.seq === 0) setText("t-voice", ms(data.since_start_ms));
+    setText("t-synth", ms(data.synth_ms));
+    setText("t-engine", data.engine.toUpperCase());
+    log(`tts ${data.seq} ${ms(data.synth_ms)}`);
+    player.enqueue(data.data, () => caption(data.text));
+  },
+
+  done() {
+    app.generating = false;
+    if (app.bubble && !app.bubble.textContent) app.bubble.remove();
+    app.bubble = null;
+    settle();
+  },
+
+  error(data) {
+    reportError(data.message);
+    addMessage("assistant error", data.message);
+    endLoop();
+    setState("error");
+    setTimeout(() => { if (app.state === "error") { setState("thinking"); settle(); } }, 3500);
+  },
+
+  notice(data) {
+    toast(data.message);
+    log("avviso", true);
+  },
+
+  telemetry: renderTelemetry,
+};
+
+function connect() {
+  const socket = new WebSocket(`ws://${location.host}/ws`);
+  app.socket = socket;
+  socket.onopen = () => {
+    setText("link-status", "ONLINE");
+    $("#link-status").classList.remove("bad");
+    setState("idle");
+    log("link attivo");
+  };
+  socket.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.turn !== undefined && data.turn !== app.turn) return;
+    handlers[data.type]?.(data);
+  };
+  socket.onclose = () => {
+    setText("link-status", "OFFLINE");
+    $("#link-status").classList.add("bad");
+    silence();
+    wakeMic.stop();
+    setState("offline");
+    setTimeout(connect, 2000);
+  };
+}
+
+// ---------------------------------------------------------------- telemetria
+function bar(id, percent, label) {
+  const row = document.getElementById(id);
+  row.querySelector("u").style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  row.querySelector("em").textContent = label ?? `${percent}%`;
+}
+
+function renderCpu(cores) {
+  const box = $("#cpu-bars");
+  while (box.children.length < cores.length) {
+    const row = document.createElement("div");
+    row.className = "bar";
+    row.id = `cpu-${box.children.length}`;
+    row.innerHTML = "<span></span><i><u></u></i><em></em>";
+    row.firstChild.textContent = `CORE ${box.children.length + 1}`;
+    box.append(row);
+  }
+  cores.forEach((value, i) => bar(`cpu-${i}`, value));
+}
+
+function drawNetwork() {
+  const canvas = $("#netgraph");
+  const ratio = 2;
+  canvas.width = 236 * ratio;
+  canvas.height = 50 * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  g.strokeStyle = "rgba(42,168,255,.15)";
+  for (let y = 10; y < 50; y += 13) { g.beginPath(); g.moveTo(0, y); g.lineTo(236, y); g.stroke(); }
+  const peak = Math.max(1, ...app.netHistory);
+  g.beginPath();
+  g.moveTo(0, 50);
+  app.netHistory.forEach((v, i) => g.lineTo((i / 59) * 236, 48 - (v / peak) * 44));
+  g.lineTo(((app.netHistory.length - 1) / 59) * 236, 50);
+  const fill = g.createLinearGradient(0, 0, 0, 50);
+  fill.addColorStop(0, "rgba(42,168,255,.6)");
+  fill.addColorStop(1, "rgba(42,168,255,.04)");
+  g.fillStyle = fill;
+  g.fill();
+  g.strokeStyle = "#4fbcff";
+  g.stroke();
+}
+
+function renderTelemetry(t) {
+  renderCpu(t.cpu);
+  setText("cpu-total", `${t.cpu_total}%`);
+  bar("m-ram", t.ram);
+  bar("m-swap", t.swap);
+  setText("up", `${t.up_mbps.toFixed(2)} Mbps`);
+  setText("down", `${t.down_mbps.toFixed(2)} Mbps`);
+  app.netHistory.push(t.down_mbps + t.up_mbps);
+  if (app.netHistory.length > 60) app.netHistory.shift();
+  drawNetwork();
+
+  // Integrità: penalizza solo il carico oltre le soglie di guardia.
+  const health = Math.max(0, 100 - Math.max(0, t.cpu_total - 80) - Math.max(0, t.ram - 85) * 2 - Math.max(0, t.disk - 90) * 2);
+  setText("health", `${Math.round(health)}%`);
+
+  setText("power", t.battery ? `${t.battery.percent}%` : "100%");
+  setText("power-note", !t.battery || t.battery.plugged ? "RETE ELETTRICA" : "A BATTERIA");
+
+  const two = (n) => String(Math.floor(n)).padStart(2, "0");
+  setText("uptime", `${two(t.uptime / 86400)}:${two((t.uptime / 3600) % 24)}:${two((t.uptime / 60) % 60)}:${two(t.uptime % 60)}`);
+  setText("processes", t.processes);
+
+  setText("s-cpu", `${100 - t.cpu_total}%`);
+  setText("s-ram", `${100 - t.ram}%`);
+  setText("s-disk", `${100 - t.disk}%`);
+  setText("s-gpu", t.gpu ? `${t.gpu.load}%` : "N/D");
+  setText("s-temp", t.gpu ? `${t.gpu.temp}°C` : "N/D");
+  setText("suit-foot", health >= 80 ? "TUTTI I SISTEMI OPERATIVI" : "CARICO ELEVATO");
+
+  const w = t.weather;
+  setText("env-place", w ? w.place.toUpperCase() : "");
+  bar("e-temp", w ? (w.temp + 10) * 2 : 0, w ? `${Math.round(w.temp)}°C` : "--");
+  bar("e-hum", w ? w.humidity : 0, w ? `${w.humidity}%` : "--");
+  bar("e-press", w ? w.pressure - 960 : 0, w ? `${w.pressure} hPa` : "--");
+  $("#env-setup").hidden = Boolean(app.info?.settings.city);
+}
+
+function clock() {
+  const now = new Date();
+  setText("date", now.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "numeric" }));
+  setText("time", now.toLocaleTimeString("it-IT"));
+}
+setInterval(clock, 500);
+clock();
+
+let globePhase = 0;
+const meridians = $("#meridians");
+for (let i = 0; i < 5; i++) {
+  const ellipse = document.createElementNS("http://www.w3.org/2000/svg", "ellipse");
+  ellipse.setAttribute("cx", 41);
+  ellipse.setAttribute("cy", 41);
+  ellipse.setAttribute("ry", 34);
+  meridians.append(ellipse);
+}
+setInterval(() => {
+  globePhase += 0.04;
+  [...meridians.children].forEach((e, i) => e.setAttribute("rx", Math.abs(34 * Math.cos(globePhase + (i * Math.PI) / 5)).toFixed(1)));
+}, 80);
+
+// ---------------------------------------------------------------- impostazioni
+const settingsDialog = $("#settings-dialog");
+const form = $("#settings-form");
+let remote = null;
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+function fillModels() {
+  const provider = form.provider.value;
+  $("#model-list").replaceChildren(...remote.models[provider].map((m) => new Option(m, m)));
+  form.model.value = remote.settings[`${provider}_model`];
+}
+
+async function fillVoices() {
+  const engine = form.tts_engine.value;
+  form.voice.replaceChildren(new Option("Caricamento…", ""));
+  const { voices, error } = await api(`/api/voices?engine=${engine}`);
+  if (form.tts_engine.value !== engine) return;
+  form.voice.replaceChildren(...voices.map((v) => new Option(v.name, v.id)));
+  if (!voices.length) form.voice.replaceChildren(new Option(engine === "cartesia" ? "Salva prima la chiave API" : "Nessuna voce", ""));
+  const saved = remote.settings[`${engine}_voice`];
+  if (voices.some((v) => v.id === saved)) form.voice.value = saved;
+  setText("settings-error", error || "");
+}
+
+function fillSecrets() {
+  for (const tag of form.querySelectorAll("[data-has]")) {
+    tag.textContent = remote.settings[`has_${tag.dataset.has}`] ? "✓ configurata" : "";
+  }
+}
+
+async function openSettings() {
+  try {
+    remote = await api("/api/settings");
+  } catch (error) {
+    reportError(`Impostazioni non disponibili: ${error.message}`);
+    return;
+  }
+  const s = remote.settings;
+  form.reset();
+  for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases"]) form[name].value = s[name];
+  form.wake_enabled.checked = s.wake_enabled;
+  form.speed_out.value = `${Number(s.speed).toFixed(2)}×`;
+  setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Gemini." : "");
+  fillModels();
+  fillSecrets();
+  if (!settingsDialog.open) settingsDialog.showModal();
+  await fillVoices();
+}
+
+async function saveSettings() {
+  const engine = form.tts_engine.value;
+  const patch = {
+    provider: form.provider.value,
+    [`${form.provider.value}_model`]: form.model.value,
+    tts_engine: engine,
+    speed: Number(form.speed.value),
+    quality: Number(form.quality.value),
+    city: form.city.value,
+    wake_enabled: form.wake_enabled.checked,
+    wake_phrases: form.wake_phrases.value,
+  };
+  if (form.voice.value) patch[`${engine}_voice`] = form.voice.value;
+  for (const name of ["gemini_api_key", "cartesia_api_key"]) {
+    if (form[name].value.trim()) patch[name] = form[name].value.trim();
+    form[name].value = "";
+  }
+  const saved = await api("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  remote.settings = saved.settings;
+  fillSecrets();
+}
+
+form.provider.addEventListener("change", fillModels);
+form.tts_engine.addEventListener("change", fillVoices);
+form.speed.addEventListener("input", () => { form.speed_out.value = `${Number(form.speed.value).toFixed(2)}×`; });
+form.addEventListener("submit", (event) => {
+  if (event.submitter?.value === "save") saveSettings().catch((e) => reportError(`Salvataggio fallito: ${e.message}`));
+});
+$("#test-voice").addEventListener("click", async () => {
+  player.unlock();
+  try {
+    await saveSettings();
+    if (form.tts_engine.value === "cartesia" && !form.voice.value) await fillVoices();
+    silence();
+    app.generating = send({ type: "say", turn: app.turn, text: "Buonasera, Signore. Tutti i sistemi sono operativi. Come posso aiutarla?" });
+    if (app.generating) setState("thinking");
+  } catch (error) {
+    setText("settings-error", `Prova fallita: ${error.message}`);
+  }
+});
+
+// ---------------------------------------------------------------- memoria
+const memoryDialog = $("#memory-dialog");
+
+async function openMemory() {
+  const { entries } = await api("/api/memory");
+  const items = entries.map((entry) => {
+    const li = document.createElement("li");
+    const time = document.createElement("time");
+    time.textContent = entry.timestamp || "";
+    li.append(time, entry.text || "");
+    return li;
+  });
+  if (!items.length) items.push(Object.assign(document.createElement("li"), { textContent: "Nessun ricordo salvato." }));
+  $("#memory-list").replaceChildren(...items);
+  if (!memoryDialog.open) memoryDialog.showModal();
+}
+
+$("#memory-close").addEventListener("click", () => memoryDialog.close());
+$("#memory-wipe").addEventListener("click", async () => {
+  if (!confirm("Cancellare definitivamente tutta la memoria persistente su disco?")) return;
+  await api("/api/memory", { method: "DELETE" });
+  await openMemory();
+});
+
+// ---------------------------------------------------------------- comandi
+function toggleLog(force) {
+  const panel = $("#log");
+  panel.hidden = force === undefined ? !panel.hidden : !force;
+  $('[data-action="log"]').setAttribute("aria-pressed", String(!panel.hidden));
+  $("#messages").scrollTop = $("#messages").scrollHeight;
+}
+
+const actions = {
+  mic: toggleListening,
+  stop: stopAll,
+  log: () => toggleLog(),
+  loop(button) {
+    app.loop = !app.loop;
+    button.setAttribute("aria-pressed", String(app.loop));
+    if (app.loop && !app.generating && !player.busy) startListening();
+  },
+  voice(button) {
+    app.voice = !app.voice;
+    button.setAttribute("aria-pressed", String(app.voice));
+    if (!app.voice) player.stop();
+    settle();
+  },
+  memory: () => openMemory().catch((e) => reportError(`Memoria non disponibile: ${e.message}`)),
+  settings: openSettings,
+  reset() {
+    stopAll();
+    send({ type: "reset" });
+    setState("idle", "LOG AZZERATO");
+  },
+  fullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+  },
+};
+
+$("nav").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  player.unlock();
+  actions[button.dataset.action](button);
+  button.blur(); // così Spazio torna a controllare il microfono
+});
+$("#mic-btn").addEventListener("click", (event) => { toggleListening(); event.currentTarget.blur(); });
+$("[data-close-log]").addEventListener("click", () => toggleLog(false));
+$("#env-setup").addEventListener("click", () => openSettings().then(() => form.city.focus()));
+$("#composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  submit($("#prompt").value);
+  $("#prompt").value = "";
+});
+addEventListener("keydown", (event) => {
+  if (document.querySelector("dialog[open]")) return;
+  if (event.key === "Escape") stopAll();
+  else if (event.code === "Space" && !event.repeat && !event.target.closest("input, button, select")) {
+    event.preventDefault();
+    toggleListening();
+  }
+});
+addEventListener("pointerdown", () => player.unlock(), { once: true });
+
+setText("mod-stt", Listener.supported ? "PRONTO" : "NON DISP.");
+$("#mod-stt").classList.toggle("warn", !Listener.supported);
+connect();
