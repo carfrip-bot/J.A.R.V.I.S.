@@ -1,0 +1,8 @@
+# --- Ambienti virtuali e dipendenze ---
+.jarvis_venv/Lib/
+
+# --- Dati locali / memoria runtime (opzionale: rimuovi se vuoi versionarli) ---
+jarvis_memory.json
+*.sqlite
+*.sqlite-journal
+*.db
