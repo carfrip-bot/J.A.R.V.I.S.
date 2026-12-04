@@ -1,16 +1,18 @@
-"""Impostazioni persistenti. Le chiavi API restano sul server: il browser sa solo se esistono."""
+"""Impostazioni persistenti. Le chiavi API restano sul server, cifrate su disco: il browser sa solo se esistono."""
 
 import json
 import os
 import sys
 
-from .config import GEMINI_MODELS, OLLAMA_MODELS, SETTINGS_FILE
+from .config import GEMINI_MODELS, GROK_MODELS, KEY_FILE, OLLAMA_MODELS, SETTINGS_FILE
+from .secrets_store import PREFIX, KeyStore
 
 DEFAULTS = {
-    "provider": "ollama",
+    "provider": "grok",  # primo anello della catena Grok -> Gemini -> Ollama
+    "grok_model": GROK_MODELS[0],
     "ollama_model": OLLAMA_MODELS[0],
     "gemini_model": GEMINI_MODELS[0],
-    "tts_engine": "supertonic",
+    "tts_engine": "auto",
     "supertonic_voice": "M1",
     "piper_voice": "it_IT-paola-medium",
     "cartesia_voice": "",
@@ -19,13 +21,20 @@ DEFAULTS = {
     "city": "",
     "wake_enabled": True,
     "wake_phrases": "ciao jarvis, svegliati jarvis",
+    "grok_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
+    "cartesia_admin_key": "",
 }
-SECRETS = {"gemini_api_key": "GEMINI_API_KEY", "cartesia_api_key": "CARTESIA_API_KEY"}
+SECRETS = {
+    "grok_api_key": "XAI_API_KEY",
+    "gemini_api_key": "GEMINI_API_KEY",
+    "cartesia_api_key": "CARTESIA_API_KEY",
+    "cartesia_admin_key": "CARTESIA_ADMIN_API_KEY",  # facoltativa: serve solo a leggere il saldo crediti
+}
 CHOICES = {
-    "provider": {"ollama", "gemini"},
-    "tts_engine": {"supertonic", "piper", "cartesia"},
+    "provider": {"grok", "gemini", "ollama"},
+    "tts_engine": {"auto", "supertonic", "piper", "cartesia"},
     "quality": {5, 8, 12},
 }
 
@@ -52,17 +61,44 @@ def _legacy_qt_settings() -> dict:
 
 
 class Settings:
-    def __init__(self, path=SETTINGS_FILE):
+    def __init__(self, path=SETTINGS_FILE, key_path=KEY_FILE):
         self.path = path
+        self.keys = KeyStore(key_path)
         self.data = dict(DEFAULTS)
+        # Chiavi cifrate che non si riescono a leggere (chiave maestra assente o diversa): restano nel file così come sono.
+        self._locked: dict[str, str] = {}
         if path.exists():
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 self.data.update({k: v for k, v in stored.items() if k in DEFAULTS})
             except (OSError, ValueError, AttributeError):
                 print(f"[settings] {path.name} illeggibile, uso i valori predefiniti.")
+            self._unlock_secrets()
         else:
             self.update(_legacy_qt_settings(), save=False)
+
+    def _unlock_secrets(self):
+        legacy = False
+        for name in SECRETS:
+            value = self.data.get(name)
+            if not isinstance(value, str) or not value:
+                self.data[name] = ""
+            elif value.startswith(PREFIX):
+                try:
+                    self.data[name] = self.keys.decrypt(name, value)
+                except ValueError as exc:
+                    print(f"[settings] {name} non leggibile ({exc}): reinseriscila dalle impostazioni.")
+                    self._locked[name], self.data[name] = value, ""
+            else:
+                legacy = True  # file creato prima della cifratura: si riscrive subito cifrato
+        if legacy:
+            self._save()
+
+    def _save(self):
+        out = dict(self.data)
+        for name in SECRETS:
+            out[name] = self.keys.encrypt(name, out[name]) if out[name] else self._locked.get(name, "")
+        self.path.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def __getitem__(self, name):
         return self.data[name]
@@ -96,8 +132,10 @@ class Settings:
             if (name.endswith("_model") or name == "wake_phrases") and not value.strip(" ,"):
                 continue
             self.data[name] = value
+            if name in SECRETS:
+                self._locked.pop(name, None)
         if save:
-            self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+            self._save()
 
     def public(self) -> dict:
         out = {k: v for k, v in self.data.items() if k not in SECRETS}

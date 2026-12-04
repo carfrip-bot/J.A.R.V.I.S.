@@ -13,7 +13,7 @@ if not exist "%VENV_PY%" (
     exit /b 1
 )
 
-"%VENV_PY%" -c "import aiohttp, psutil, supertonic, faster_whisper" >nul 2>&1
+"%VENV_PY%" -c "import aiohttp, psutil, supertonic, faster_whisper, cryptography" >nul 2>&1
 if errorlevel 1 (
     echo Installo le dipendenze mancanti...
     "%VENV_PY%" -m pip install -r requirements.txt

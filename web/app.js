@@ -231,17 +231,58 @@ function updateWake(data) {
 // ---------------------------------------------------------------- messaggi dal server
 const ms = (value) => (value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${value} ms`);
 
+function ttsNote(tts) {
+  if (tts.active === "cartesia") return tts.credits != null ? `cloud · ${tts.credits.toLocaleString("it-IT")} crediti` : "cloud";
+  const why = { quota: "crediti finiti", auth: "chiave rifiutata", cooldown: "Cartesia non risponde" }[tts.cartesia];
+  return why ? `riserva · ${why}` : "locale · cpu";
+}
+
+function renderTtsStatus(tts) {
+  const box = $("#tts-status");
+  box.hidden = tts.cartesia === "off";
+  const texts = {
+    ready: "Cartesia attiva",
+    cooldown: "Cartesia non risponde: uso Supertonic per qualche secondo",
+    quota: "Crediti Cartesia esauriti: sto usando Supertonic",
+    auth: "Chiave Cartesia non accettata: sto usando Supertonic",
+  };
+  let text = texts[tts.cartesia] || "";
+  if (tts.cartesia === "ready" && tts.credits != null) text += ` · ${tts.credits.toLocaleString("it-IT")} crediti residui`;
+  if (tts.cartesia === "quota") {
+    text += tts.monitored ? " · torno a Cartesia da sola quando il credito è disponibile" : " · controlla il credito su play.cartesia.ai e poi riattivala";
+  }
+  setText("tts-status-text", text);
+  $("#cartesia-resume").hidden = !["quota", "auth", "cooldown"].includes(tts.cartesia);
+}
+
+function renderLlmStatus(llm, s) {
+  const names = { grok: "Grok", gemini: "Gemini" };
+  const why = { account: "chiave, credito o permessi", busy: "sovraccarico o rete" };
+  const wait = (seconds) => (seconds >= 60 ? `${Math.ceil(seconds / 60)} min` : `${Math.max(1, seconds)} s`);
+  const parts = [];
+  for (const [name, label] of Object.entries(names)) {
+    if (!s[`has_${name}_api_key`]) continue;
+    const cooling = llm.cooling[name];
+    parts.push(cooling ? `${label}: non disponibile (${why[cooling.reason]}), riprovo tra ${wait(cooling.seconds)}` : `${label}: attivo`);
+  }
+  $("#llm-status").hidden = !parts.length;
+  setText("llm-status-text", parts.join(" · "));
+  $("#llm-resume").hidden = !Object.keys(llm.cooling).length;
+}
+
 const handlers = {
   info(data) {
     app.info = data;
     const s = data.settings;
     setText("version", data.version);
-    setText("mod-llm", s.provider === "gemini" ? (s.has_gemini_api_key ? "CLOUD" : "NO KEY") : "LOCALE");
-    $("#mod-llm").classList.toggle("warn", s.provider === "gemini" && !s.has_gemini_api_key);
-    setText("mod-llm-sub", data.model);
+    setText("mod-llm", { grok: "GROK", gemini: "GEMINI", ollama: "LOCALE" }[data.llm.active]);
+    $("#mod-llm").classList.toggle("warn", data.llm.fallback);
+    setText("mod-llm-sub", data.llm.fallback ? `${data.model} · riserva` : data.model);
+    renderLlmStatus(data.llm, s);
     const engines = { supertonic: "SUPERTONIC", piper: "PIPER", cartesia: "CARTESIA" };
-    setText("mod-tts", engines[s.tts_engine]);
-    setText("mod-tts-sub", s.tts_engine === "cartesia" ? "cloud" : "locale · cpu");
+    setText("mod-tts", engines[data.tts.active]);
+    setText("mod-tts-sub", ttsNote(data.tts));
+    renderTtsStatus(data.tts);
     setText("mod-mem", data.memory_count);
     const ready = data.voice_status !== "loading";
     setText("core-voice", ready ? "100%" : "…");
@@ -446,22 +487,48 @@ async function api(path, options) {
   return response.json();
 }
 
-function fillModels() {
-  const provider = form.provider.value;
-  $("#model-list").replaceChildren(...remote.models[provider].map((m) => new Option(m, m)));
-  form.model.value = remote.settings[`${provider}_model`];
+// Ogni modello della catena ha la propria impostazione: cambiare motore o ripiegare non tocca le altre.
+const PROVIDERS = ["grok", "gemini", "ollama"];
+
+function showModelFields() {
+  const shown = PROVIDERS.slice(PROVIDERS.indexOf(form.provider.value));
+  for (const name of PROVIDERS) form[`model_${name}`].closest("label").hidden = !shown.includes(name);
 }
 
-async function fillVoices() {
-  const engine = form.tts_engine.value;
-  form.voice.replaceChildren(new Option("Caricamento…", ""));
+function fillModels() {
+  for (const name of PROVIDERS) {
+    $(`#models-${name}`).replaceChildren(...remote.models[name].map((m) => new Option(m, m)));
+    form[`model_${name}`].value = remote.settings[`${name}_model`];
+  }
+  showModelFields();
+}
+
+// Ogni motore ha la propria voce, salvata a parte: cambiare motore o ripiegare non tocca le altre.
+const VOICE_ENGINES = ["cartesia", "supertonic", "piper"];
+const voiceEngines = () => (form.tts_engine.value === "auto" ? ["cartesia", "supertonic"] : [form.tts_engine.value]);
+
+function showVoiceFields() {
+  const shown = voiceEngines();
+  for (const name of VOICE_ENGINES) form[`voice_${name}`].closest("label").hidden = !shown.includes(name);
+}
+
+async function fillVoices(engine) {
+  const select = form[`voice_${engine}`];
+  select.replaceChildren(new Option("Caricamento…", ""));
   const { voices, error } = await api(`/api/voices?engine=${engine}`);
-  if (form.tts_engine.value !== engine) return;
-  form.voice.replaceChildren(...voices.map((v) => new Option(v.name, v.id)));
-  if (!voices.length) form.voice.replaceChildren(new Option(engine === "cartesia" ? "Salva prima la chiave API" : "Nessuna voce", ""));
+  select.replaceChildren(...voices.map((v) => new Option(v.name, v.id)));
+  if (!voices.length) select.replaceChildren(new Option(engine === "cartesia" ? "Salva prima la chiave API" : "Nessuna voce", ""));
   const saved = remote.settings[`${engine}_voice`];
-  if (voices.some((v) => v.id === saved)) form.voice.value = saved;
-  setText("settings-error", error || "");
+  // Una voce salvata che l'elenco non contiene (rete assente, elenco troncato) resta selezionata: salvando non si perde.
+  if (saved && voices.length && !voices.some((v) => v.id === saved)) select.prepend(new Option("Voce salvata", saved));
+  if (saved && select.querySelector(`option[value="${CSS.escape(saved)}"]`)) select.value = saved;
+  return error;
+}
+
+async function fillAllVoices() {
+  showVoiceFields();
+  const errors = await Promise.all(voiceEngines().map(fillVoices));
+  setText("settings-error", errors.filter(Boolean).join(" "));
 }
 
 function fillSecrets() {
@@ -482,27 +549,33 @@ async function openSettings() {
   for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases"]) form[name].value = s[name];
   form.wake_enabled.checked = s.wake_enabled;
   form.speed_out.value = `${Number(s.speed).toFixed(2)}×`;
-  setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Gemini." : "");
+  setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Grok o Gemini." : "");
+  for (const name of VOICE_ENGINES) form[`voice_${name}`].replaceChildren();
   fillModels();
   fillSecrets();
+  if (app.info?.tts) renderTtsStatus(app.info.tts);
+  if (app.info?.llm) renderLlmStatus(app.info.llm, s);
   if (!settingsDialog.open) settingsDialog.showModal();
-  await fillVoices();
+  await fillAllVoices();
 }
 
 async function saveSettings() {
-  const engine = form.tts_engine.value;
   const patch = {
     provider: form.provider.value,
-    [`${form.provider.value}_model`]: form.model.value,
-    tts_engine: engine,
+    tts_engine: form.tts_engine.value,
     speed: Number(form.speed.value),
     quality: Number(form.quality.value),
     city: form.city.value,
     wake_enabled: form.wake_enabled.checked,
     wake_phrases: form.wake_phrases.value,
   };
-  if (form.voice.value) patch[`${engine}_voice`] = form.voice.value;
-  for (const name of ["gemini_api_key", "cartesia_api_key"]) {
+  for (const name of VOICE_ENGINES) {
+    if (form[`voice_${name}`].value) patch[`${name}_voice`] = form[`voice_${name}`].value;
+  }
+  for (const name of PROVIDERS) {
+    if (form[`model_${name}`].value.trim()) patch[`${name}_model`] = form[`model_${name}`].value.trim();
+  }
+  for (const name of ["grok_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key"]) {
     if (form[name].value.trim()) patch[name] = form[name].value.trim();
     form[name].value = "";
   }
@@ -515,8 +588,14 @@ async function saveSettings() {
   fillSecrets();
 }
 
-form.provider.addEventListener("change", fillModels);
-form.tts_engine.addEventListener("change", fillVoices);
+form.provider.addEventListener("change", showModelFields);
+$("#llm-resume").addEventListener("click", () => {
+  api("/api/llm/resume", { method: "POST" }).catch((e) => reportError(`Riprova fallita: ${e.message}`));
+});
+form.tts_engine.addEventListener("change", () => fillAllVoices().catch((e) => setText("settings-error", e.message)));
+$("#cartesia-resume").addEventListener("click", () => {
+  api("/api/tts/cartesia/resume", { method: "POST" }).catch((e) => reportError(`Riattivazione fallita: ${e.message}`));
+});
 form.speed.addEventListener("input", () => { form.speed_out.value = `${Number(form.speed.value).toFixed(2)}×`; });
 form.addEventListener("submit", (event) => {
   if (event.submitter?.value === "save") saveSettings().catch((e) => reportError(`Salvataggio fallito: ${e.message}`));
@@ -525,7 +604,7 @@ $("#test-voice").addEventListener("click", async () => {
   player.unlock();
   try {
     await saveSettings();
-    if (form.tts_engine.value === "cartesia" && !form.voice.value) await fillVoices();
+    if (voiceEngines().includes("cartesia") && !form.voice_cartesia.value) await fillAllVoices();
     silence();
     app.generating = send({ type: "say", turn: app.turn, text: "Buonasera, Signore. Tutti i sistemi sono operativi. Come posso aiutarla?" });
     if (app.generating) setState("thinking");

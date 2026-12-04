@@ -40,9 +40,9 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "s.json"
             path.write_text("{}", encoding="utf-8")
-            settings = Settings(path)
+            settings = Settings(path, key_path=Path(folder) / "master.key")
             settings.update({"provider": "altro", "speed": 9, "quality": "x", "cartesia_api_key": "segreta"})
-            self.assertEqual(settings["provider"], "ollama")
+            self.assertEqual(settings["provider"], "grok")  # valore non valido ignorato: resta il predefinito
             self.assertEqual(settings["speed"], 1.5)
             self.assertEqual(settings["quality"], 8)
             self.assertNotIn("segreta", str(settings.public()))

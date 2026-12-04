@@ -9,8 +9,8 @@ from aiohttp import WSMsgType, web
 from aiohttp.web_runner import GracefulExit
 
 from . import __version__
-from .config import GEMINI_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
-from .llm import LLMError, installed_ollama_models, stream_reply
+from .config import GEMINI_MODELS, GROK_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
+from .llm import LLMError, LLMRouter, installed_ollama_models
 from .memory import MemoryStore
 from .settings import Settings
 from .speech_text import SentenceChunker, clean_for_speech
@@ -30,7 +30,8 @@ class State:
     def __init__(self, settings=None, memory=None):
         self.settings = settings or Settings()
         self.memory = memory or MemoryStore()
-        self.tts = TTSService(self.settings)
+        self.tts = TTSService(self.settings, on_change=self.tts_changed)
+        self.llm = LLMRouter(self.settings, on_change=self.llm_changed)
         self.telemetry = Telemetry(self.settings)
         self.history: list[dict] = []
         self.clients: set[web.WebSocketResponse] = set()
@@ -45,11 +46,25 @@ class State:
             "type": "info",
             "version": __version__,
             "settings": self.settings.public(),
-            "model": self.settings.model,
+            "model": self.llm.status()["model"],
+            "llm": self.llm.status(),
             "memory_count": self.memory.count(),
             "voice_status": self.voice_status,
+            "tts": self.tts.status(),
             "wake_status": self.wake.status if self.settings["wake_enabled"] else "off",
         }
+
+    def llm_changed(self, message: str | None):
+        """Un modello cloud è stato escluso o ripristinato: avvisa le finestre aperte."""
+        if message:
+            self.spawn(self.broadcast({"type": "notice", "message": message}))
+        self.spawn(self.broadcast(self.info()))
+
+    def tts_changed(self, message: str | None):
+        """Cartesia sospesa, ripristinata o saldo aggiornato: avvisa le finestre aperte."""
+        if message:
+            self.spawn(self.broadcast({"type": "notice", "message": message}))
+        self.spawn(self.broadcast(self.info()))
 
     def spawn(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -124,7 +139,7 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     chunker = SentenceChunker()
     reply = ""
     try:
-        state.memory.add_entry(prompt, role="user", backend=state.settings["provider"])
+        state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
         state.history.append({"role": "user", "content": prompt})
         await send(ws, state.info())
         system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT)
@@ -133,7 +148,7 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
             state.spawn(send(ws, {"type": "notice", "message": message}))
 
         try:
-            async for delta in stream_reply(state.settings, state.history, system_prompt, notify):
+            async for delta in state.llm.stream(state.history, system_prompt, notify):
                 if not reply:
                     elapsed = round((time.perf_counter() - started) * 1000)
                     await send(ws, {"type": "first_token", "turn": turn, "ms": elapsed})
@@ -216,7 +231,7 @@ async def get_settings(request: web.Request):
     local = await installed_ollama_models()
     return web.json_response({
         "settings": state.settings.public(),
-        "models": {"ollama": local or OLLAMA_MODELS, "gemini": GEMINI_MODELS},
+        "models": {"grok": GROK_MODELS, "ollama": local or OLLAMA_MODELS, "gemini": GEMINI_MODELS},
         "ollama_online": bool(local),
     })
 
@@ -232,6 +247,13 @@ async def post_settings(request: web.Request):
     if not isinstance(patch, dict):
         raise web.HTTPBadRequest()
     state.settings.update(patch)
+    for provider in ("grok", "gemini"):
+        if patch.get(f"{provider}_api_key"):  # chiave nuova: può avere credito, si riprova subito
+            state.llm.resume_provider(provider, f"Chiave {provider.title()} aggiornata: riprovo.")
+    if patch.get("cartesia_api_key"):  # chiave nuova: può avere credito, si riprova subito
+        state.tts.resume_cartesia("Chiave Cartesia aggiornata: riprovo con Cartesia.")
+    if patch.get("cartesia_admin_key") or patch.get("cartesia_api_key"):
+        state.spawn(state.tts.refresh_balance())
     state.spawn(state.load_wake())
     await state.broadcast(state.info())
     return web.json_response({"settings": state.settings.public()})
@@ -247,6 +269,21 @@ async def get_voices(request: web.Request):
     except Exception as exc:
         voices, error = [], str(exc)
     return web.json_response({"voices": [{"id": i, "name": n} for i, n in voices], "error": error})
+
+
+async def resume_llm(request: web.Request):
+    """Riprova subito Grok e Gemini senza aspettare la fine dell'esclusione."""
+    state: State = request.app[STATE]
+    state.llm.resume("Riprovo con i modelli cloud.")
+    return web.json_response({"llm": state.llm.status()})
+
+
+async def resume_cartesia(request: web.Request):
+    """Riattivazione manuale, per chi non ha la chiave admin con cui leggere il saldo."""
+    state: State = request.app[STATE]
+    state.tts.resume_cartesia("Cartesia riattivata.")
+    state.spawn(state.tts.refresh_balance())
+    return web.json_response({"tts": state.tts.status()})
 
 
 async def get_memory(request: web.Request):
@@ -317,7 +354,7 @@ async def background(app: web.Application):
                 asyncio.get_running_loop().call_soon(stop_server)
                 return
 
-    tasks = [asyncio.create_task(c) for c in (warmup(), telemetry_loop(), state.load_wake(), watch_window())]
+    tasks = [asyncio.create_task(c) for c in (warmup(), telemetry_loop(), state.load_wake(), watch_window(), state.tts.monitor())]
     yield
     await state.cancel_turn()
     for task in tasks:
@@ -339,6 +376,8 @@ def create_app(state: State | None = None) -> web.Application:
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", post_settings)
     app.router.add_get("/api/voices", get_voices)
+    app.router.add_post("/api/tts/cartesia/resume", resume_cartesia)
+    app.router.add_post("/api/llm/resume", resume_llm)
     app.router.add_get("/api/memory", get_memory)
     app.router.add_delete("/api/memory", delete_memory)
     app.router.add_static("/static", WEB_DIR)

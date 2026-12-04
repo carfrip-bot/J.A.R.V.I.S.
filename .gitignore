@@ -10,3 +10,6 @@ jarvis_settings.json
 *.sqlite
 *.sqlite-journal
 *.db
+
+# --- Chiave maestra (di norma sta fuori dal progetto) ---
+*.key

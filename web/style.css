@@ -205,6 +205,11 @@ dialog h2 { font-size: 15px; margin-bottom: 14px; color: var(--blue); letter-spa
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 16px; }
 .grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--label); }
 .grid .wide { grid-column: 1 / -1; }
+.grid label[hidden] { display: none; }
+.tts-status { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--label); }
+.tts-status[hidden], .tts-status button[hidden] { display: none; }
+.tts-status button { font: inherit; font-size: 12px; padding: 6px 12px; color: var(--ice); background: #07213f; border: 1px solid var(--blue-soft); cursor: pointer; flex: none; }
+.tts-status button:hover { border-color: var(--blue); }
 .grid .check { flex-direction: row; align-items: center; gap: 8px; color: var(--ice); cursor: pointer; }
 .grid .check input { width: 16px; height: 16px; flex: none; accent-color: var(--blue); }
 .grid select, .grid input { font: inherit; font-size: 13px; padding: 7px 9px; color: var(--ice); background: #04142a; border: 1px solid var(--blue-soft); width: 100%; }

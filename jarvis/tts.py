@@ -1,12 +1,18 @@
 """Motori di sintesi vocale.
 
-supertonic  rete neurale locale (Supertonic 3, solo CPU) - predefinito
+auto        predefinito: Cartesia se è presente la chiave API, altrimenti Supertonic
+supertonic  rete neurale locale (Supertonic 3, solo CPU)
 piper       rete neurale locale leggerissima, usa i modelli in models/
-cartesia    cloud opzionale, richiede una chiave API (piano gratuito limitato)
+cartesia    cloud, richiede una chiave API (piano gratuito limitato)
+
+Quando i crediti Cartesia finiscono si passa a Supertonic senza toccare le impostazioni:
+le voci scelte per i due motori restano quelle dell'utente. Il ripristino è automatico se è
+disponibile il saldo (chiave admin Cartesia), altrimenti manuale dalle impostazioni.
 """
 
 import asyncio
 import io
+import json
 import threading
 import time
 import wave
@@ -19,6 +25,11 @@ from .config import MODELS_DIR
 CARTESIA_URL = "https://api.cartesia.ai"
 CARTESIA_VERSION = "2026-08-14"
 CARTESIA_MODEL = "sonic-3.6"
+# Il saldo si legge solo con una chiave admin (sk_car_admin_...), non con la chiave normale.
+RESUME_MIN_CREDITS = 300  # circa una risposta breve: sotto questa soglia Cartesia ricadrebbe subito in errore
+POLL_SUSPENDED_S = 120
+POLL_ACTIVE_S = 600
+TRANSIENT_COOLDOWN_S = 30  # dopo un errore di rete/server non si aspetta il timeout a ogni frase
 SUPERTONIC_VOICES = [(f"M{i}", f"Maschile {i}") for i in range(1, 6)] + [
     (f"F{i}", f"Femminile {i}") for i in range(1, 6)
 ]
@@ -32,6 +43,20 @@ def _wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
         wav.setframerate(sample_rate)
         wav.writeframes(pcm)
     return out.getvalue()
+
+
+class CartesiaError(RuntimeError):
+    def __init__(self, status: int, code: str | None, detail: str):
+        super().__init__(f"Cartesia HTTP {status}: {detail}")
+        self.status, self.code = status, code
+
+    @property
+    def out_of_credits(self) -> bool:
+        return self.status == 402 or self.code == "quota_exceeded"
+
+    @property
+    def bad_key(self) -> bool:
+        return self.status in (401, 403)
 
 
 class SupertonicEngine:
@@ -140,11 +165,24 @@ class CartesiaEngine:
             await self._check(response)
             return await response.read()
 
+    async def balance(self, admin_key: str) -> int:
+        """Crediti residui. Richiede la chiave admin: con quella normale Cartesia risponde 401/403."""
+        async with self._http().get(f"{CARTESIA_URL}/balance", headers=self._headers(admin_key)) as response:
+            await self._check(response)
+            return int((await response.json())["remaining_credits"])
+
     @staticmethod
     async def _check(response: aiohttp.ClientResponse):
         if response.status >= 400:
-            detail = (await response.text())[:160]
-            raise RuntimeError(f"Cartesia HTTP {response.status}: {detail}")
+            raw = await response.text()
+            code, detail = None, raw[:160]
+            try:
+                body = json.loads(raw)
+                code = body.get("error_code")
+                detail = (body.get("message") or body.get("title") or detail)[:160]
+            except (ValueError, AttributeError):
+                pass  # versioni vecchie dell'API: testo semplice
+            raise CartesiaError(response.status, code, detail)
 
     async def close(self):
         if self._session and not self._session.closed:
@@ -152,19 +190,97 @@ class CartesiaEngine:
 
 
 class TTSService:
-    def __init__(self, settings):
+    def __init__(self, settings, on_change=None):
         self.settings = settings
         self.supertonic = SupertonicEngine()
         self.piper = PiperEngine()
         self.cartesia = CartesiaEngine()
         # Un solo thread: le sintesi locali restano in ordine e non si contendono la CPU.
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts")
+        # Stato di Cartesia solo in memoria, mai nelle impostazioni: le scelte dell'utente non cambiano.
+        self._suspended: str | None = None  # "quota" | "auth"
+        self._cooldown_until = 0.0
+        self._credits: int | None = None
+        self._on_change = on_change or (lambda message: None)
 
+    # ------------------------------------------------------------------ stato di Cartesia
+    def _cartesia_state(self) -> str:
+        if not self.settings.secret("cartesia_api_key"):
+            return "off"
+        if self._suspended:
+            return self._suspended
+        return "cooldown" if time.monotonic() < self._cooldown_until else "ready"
+
+    def _order(self) -> list[str]:
+        chosen = self.settings["tts_engine"]
+        primary = chosen if chosen != "auto" else ("cartesia" if self.settings.secret("cartesia_api_key") else "supertonic")
+        order = [primary] + [e for e in ("supertonic", "piper") if e != primary]
+        if self._cartesia_state() != "ready":
+            order = [e for e in order if e != "cartesia"]
+        return order
+
+    def status(self) -> dict:
+        return {
+            "active": self._order()[0],
+            "cartesia": self._cartesia_state(),
+            "credits": self._credits if self.settings.secret("cartesia_admin_key") else None,
+            "monitored": bool(self.settings.secret("cartesia_admin_key")),
+        }
+
+    def _suspend(self, reason: str):
+        if self._suspended == reason:
+            return
+        self._suspended = reason
+        if reason == "quota":
+            monitored = bool(self.settings.secret("cartesia_admin_key"))
+            tail = "Tornerò a Cartesia appena torna il credito." if monitored else "Riattivala dalle impostazioni quando hai di nuovo credito."
+            self._on_change(f"Crediti Cartesia esauriti: uso Supertonic. {tail}")
+        else:
+            self._on_change("Chiave Cartesia non accettata: uso Supertonic. Controlla la chiave nelle impostazioni.")
+
+    def resume_cartesia(self, message: str | None = None):
+        """Riprova Cartesia dalla prossima frase (a mano, con una chiave nuova o a credito tornato)."""
+        was = self._suspended or time.monotonic() < self._cooldown_until
+        self._suspended, self._cooldown_until = None, 0.0
+        self._on_change(message if was else None)
+
+    def _cartesia_failed(self, exc: Exception):
+        if isinstance(exc, CartesiaError):
+            if exc.out_of_credits:
+                return self._suspend("quota")
+            if exc.bad_key:
+                return self._suspend("auth")
+            if exc.status < 500:  # 429 di concorrenza, voce inesistente...: ripiega solo per questa frase
+                return
+        self._cooldown_until = time.monotonic() + TRANSIENT_COOLDOWN_S
+
+    async def refresh_balance(self) -> int | None:
+        admin = self.settings.secret("cartesia_admin_key")
+        if not admin:
+            return None
+        try:
+            self._credits = await self.cartesia.balance(admin)
+        except Exception as exc:
+            print(f"[tts] saldo Cartesia non leggibile: {exc}")
+            return None
+        if self._suspended == "quota" and self._credits >= RESUME_MIN_CREDITS:
+            self.resume_cartesia("Credito Cartesia tornato disponibile: riprendo con Cartesia.")
+        else:
+            self._on_change(None)
+        return self._credits
+
+    async def monitor(self):
+        """Legge il saldo ogni tanto: aggiorna l'interfaccia e riattiva Cartesia quando il credito torna."""
+        while True:
+            await self.refresh_balance()
+            await asyncio.sleep(POLL_SUSPENDED_S if self._suspended == "quota" else POLL_ACTIVE_S)
+
+    # ------------------------------------------------------------------ sintesi
     async def _run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     async def warmup(self):
-        """Carica il modello e fa una sintesi a vuoto, così la prima risposta non paga l'avvio."""
+        """Carica il modello e fa una sintesi a vuoto, così la prima risposta (o il fallback) non paga l'avvio."""
         await self._run(self.supertonic.synth, "Pronto.", self.settings["supertonic_voice"], 1.1, 5)
 
     async def _synth_with(self, engine: str, text: str) -> bytes:
@@ -174,22 +290,25 @@ class TTSService:
             if not key:
                 raise RuntimeError("Chiave API Cartesia mancante.")
             return await self.cartesia.synth(text, s["cartesia_voice"], s["speed"], key)
+        # Ogni motore usa sempre la propria voce: quella di Cartesia non viene mai passata agli altri.
         backend = self.supertonic if engine == "supertonic" else self.piper
         return await self._run(backend.synth, text, s[f"{engine}_voice"], s["speed"], s["quality"])
 
     async def synthesize(self, text: str) -> dict:
-        """Prova il motore scelto, poi ripiega sui motori locali."""
-        chosen = self.settings["tts_engine"]
-        order = [chosen] + [e for e in ("supertonic", "piper") if e != chosen]
+        """Prova il motore principale, poi ripiega sui motori locali."""
         errors = []
-        for engine in order:
+        for engine in self._order():
             started = time.perf_counter()
             try:
                 audio = await self._synth_with(engine, text)
             except Exception as exc:  # un motore guasto non deve ammutolire l'assistente
+                if engine == "cartesia":
+                    self._cartesia_failed(exc)
                 errors.append(f"{engine}: {exc}")
                 print(f"[tts] {errors[-1]}")
                 continue
+            if engine == "cartesia" and self._credits is not None:
+                self._credits = max(0, self._credits - len(text))  # stima, corretta alla lettura successiva del saldo
             return {
                 "audio": audio,
                 "engine": engine,

@@ -248,22 +248,49 @@
     <h2>CONFIGURAZIONE</h2>
     <div class="grid">
       <label>Motore IA
-        <select name="provider"><option value="ollama">Locale · Ollama</option><option value="gemini">Cloud · Gemini</option></select>
+        <select name="provider">
+          <option value="grok">Cloud · Grok, poi Gemini, poi locale</option>
+          <option value="gemini">Cloud · Gemini, poi locale</option>
+          <option value="ollama">Locale · Ollama</option>
+        </select>
       </label>
-      <label>Modello
-        <input name="model" list="model-list" required>
-        <datalist id="model-list"></datalist>
+      <label>Modello Grok
+        <input name="model_grok" list="models-grok">
+        <datalist id="models-grok"></datalist>
       </label>
+      <label>Modello Gemini
+        <input name="model_gemini" list="models-gemini">
+        <datalist id="models-gemini"></datalist>
+      </label>
+      <label>Modello locale (Ollama)
+        <input name="model_ollama" list="models-ollama">
+        <datalist id="models-ollama"></datalist>
+      </label>
+      <div class="wide tts-status" id="llm-status" hidden>
+        <span id="llm-status-text"></span>
+        <button type="button" id="llm-resume" hidden>Riprova ora</button>
+      </div>
       <label>Sintesi vocale
         <select name="tts_engine">
+          <option value="auto">Automatico · Cartesia se c'è la chiave, altrimenti Supertonic</option>
           <option value="supertonic">Supertonic 3 · locale, naturale</option>
           <option value="piper">Piper · locale, leggerissimo</option>
           <option value="cartesia">Cartesia · cloud, chiave gratuita</option>
         </select>
       </label>
-      <label>Voce
-        <select name="voice"></select>
+      <label>Voce Cartesia
+        <select name="voice_cartesia"></select>
       </label>
+      <label>Voce Supertonic
+        <select name="voice_supertonic"></select>
+      </label>
+      <label>Voce Piper
+        <select name="voice_piper"></select>
+      </label>
+      <div class="wide tts-status" id="tts-status" hidden>
+        <span id="tts-status-text"></span>
+        <button type="button" id="cartesia-resume" hidden>Riattiva Cartesia</button>
+      </div>
       <label>Velocità <output name="speed_out"></output>
         <input type="range" name="speed" min="0.8" max="1.5" step="0.05">
       </label>
@@ -274,11 +301,17 @@
           <option value="12">Massima</option>
         </select>
       </label>
+      <label>Chiave API Grok (xAI) <span data-has="grok_api_key"></span>
+        <input type="password" name="grok_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      </label>
       <label>Chiave API Gemini <span data-has="gemini_api_key"></span>
         <input type="password" name="gemini_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
       </label>
       <label>Chiave API Cartesia <span data-has="cartesia_api_key"></span>
         <input type="password" name="cartesia_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      </label>
+      <label>Chiave admin Cartesia (facoltativa) <span data-has="cartesia_admin_key"></span>
+        <input type="password" name="cartesia_admin_key" autocomplete="off" placeholder="solo per leggere il saldo e riattivare Cartesia da sola">
       </label>
       <label class="wide check"><input type="checkbox" name="wake_enabled">
         <span>Attivazione vocale (wake-word) · riconosciuta in locale, il microfono resta aperto</span>
