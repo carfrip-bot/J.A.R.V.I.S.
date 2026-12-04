@@ -1,6 +1,6 @@
-"""Streaming delle risposte: Grok (cloud), Gemini (cloud) e Ollama (locale), in catena.
+"""Streaming delle risposte: Groq (cloud), Gemini (cloud) e Ollama (locale), in catena.
 
-Si parte dal modello scelto e si scende: Grok -> Gemini -> Ollama. Un modello senza chiave API viene saltato;
+Si parte dal modello scelto e si scende: Groq -> Gemini -> Ollama. Un modello senza chiave API viene saltato;
 uno che fallisce prima di emettere testo (errore, sovraccarico, nessuna risposta in tempo) lascia il posto al
 successivo e viene escluso per un po', così i turni seguenti non pagano ogni volta il tentativo a vuoto.
 Ogni modello usa sempre la propria impostazione: ripiegare non cambia nulla di ciò che l'utente ha scelto.
@@ -13,7 +13,7 @@ import time
 
 import aiohttp
 
-from .config import GEMINI_FALLBACKS, GROK_BASE, HISTORY_LIMIT, OLLAMA_BASE
+from .config import GEMINI_FALLBACKS, GROQ_BASE, HISTORY_LIMIT, OLLAMA_BASE
 
 
 class LLMError(RuntimeError):
@@ -129,8 +129,17 @@ async def _stream_gemini(api_key: str, model: str, messages: list[dict], system_
         raise LLMError(f"Errore Gemini ({model}): {exc}", status) from exc
 
 
-# ---------------------------------------------------------------------------------------- Grok (xAI)
-_grok_without_reasoning: set[str] = set()  # modelli che rifiutano il parametro di ragionamento
+# ---------------------------------------------------------------------------------------- Groq
+_groq_without_reasoning: set[str] = set()  # modelli che rifiutano i parametri di ragionamento
+
+
+def _reasoning_options(model: str) -> dict:
+    """Ragionamento al minimo e mai nel testo: la risposta va letta ad alta voce."""
+    if model.startswith("openai/gpt-oss"):
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    if model.startswith("qwen/"):
+        return {"reasoning_effort": "none"}
+    return {}
 
 
 def _error_text(raw: str) -> str:
@@ -145,67 +154,60 @@ def _error_text(raw: str) -> str:
 
 
 async def _sse_text(lines):
-    """Estrae il testo da un flusso SSE della Responses API di xAI (ignora i tanti eventi di ragionamento)."""
+    """Estrae il testo da un flusso SSE «chat completions» (il campo del ragionamento viene ignorato)."""
     async for raw in lines:
         line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw).strip()
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
-        if not data or data == "[DONE]":
-            continue
+        if data == "[DONE]":
+            return
         try:
             event = json.loads(data)
         except ValueError:
             continue
-        kind = event.get("type", "")
-        if kind == "response.output_text.delta":
-            if text := event.get("delta"):
+        if event.get("error"):
+            raise LLMError(f"Groq: {_error_text(data)}")
+        for choice in event.get("choices") or []:
+            if text := (choice.get("delta") or {}).get("content"):
                 yield text
-        elif kind in ("response.failed", "error"):
-            detail = event.get("error") or (event.get("response") or {}).get("error") or event
-            raise LLMError(f"Grok: {_error_text(json.dumps(detail))}")
-        elif kind == "response.completed":
-            return
 
 
-async def _stream_grok(api_key: str, model: str, messages: list[dict], system_prompt: str):
+async def _stream_groq(api_key: str, model: str, messages: list[dict], system_prompt: str):
     if not api_key:
-        raise LLMError("Chiave API Grok mancante: inseriscila nelle impostazioni.", 401)
+        raise LLMError("Chiave API Groq mancante: inseriscila nelle impostazioni.", 401)
     history = [{"role": m["role"], "content": m["content"]} for m in _window(messages) if m["content"]]
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"}
-    # sock_read: gli eventi di ragionamento tengono viva la connessione, il limite sul primo testo lo mette il router.
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=60)
     for attempt in range(2):
         payload = {
             "model": model,
-            "input": [{"role": "system", "content": system_prompt}] + history,
+            "messages": [{"role": "system", "content": system_prompt}] + history,
             "stream": True,
-            "store": False,
-            "max_output_tokens": 2048,  # il ragionamento consuma token di uscita
+            "max_completion_tokens": 1024,  # comprende il ragionamento
         }
-        if model not in _grok_without_reasoning:
-            payload["reasoning"] = {"effort": "low"}  # all'impostazione predefinita (high) il primo testo arriva troppo tardi per la voce
+        options = {} if model in _groq_without_reasoning else _reasoning_options(model)
+        payload.update(options)
         try:
-            # read_bufsize alto: gli eventi finali possono portare il ragionamento cifrato su una riga molto lunga.
             async with aiohttp.ClientSession(timeout=timeout, read_bufsize=2**20) as session:
-                async with session.post(f"{GROK_BASE}/responses", json=payload, headers=headers) as response:
+                async with session.post(f"{GROQ_BASE}/chat/completions", json=payload, headers=headers) as response:
                     if response.status >= 400:
                         detail = _error_text(await response.text())
-                        if attempt == 0 and response.status == 400 and "reasoning" in payload and "reasoning" in detail.lower():
-                            _grok_without_reasoning.add(model)  # modello senza ragionamento regolabile: si riprova senza
+                        if attempt == 0 and response.status == 400 and options and "reasoning" in detail.lower():
+                            _groq_without_reasoning.add(model)  # parametro non accettato: si riprova senza
                             continue
-                        raise LLMError(f"Grok HTTP {response.status}: {detail}", response.status)
+                        raise LLMError(f"Groq HTTP {response.status}: {detail}", response.status)
                     async for text in _sse_text(response.content):
                         yield text
                     return
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            raise LLMError(f"Impossibile raggiungere Grok: {exc}") from exc
+            raise LLMError(f"Impossibile raggiungere Groq: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------------------- catena
-CHAIN = ("grok", "gemini", "ollama")
-LABELS = {"grok": "Grok", "gemini": "Gemini", "ollama": "il modello locale"}
-FIRST_TEXT_TIMEOUT_S = {"grok": 20, "gemini": 25, "ollama": 120}
+CHAIN = ("groq", "gemini", "ollama")
+LABELS = {"groq": "Groq", "gemini": "Gemini", "ollama": "il modello locale"}
+FIRST_TEXT_TIMEOUT_S = {"groq": 20, "gemini": 25, "ollama": 120}
 COOLDOWN_BUSY_S = 60  # sovraccarico, rete, 5xx, 429
 COOLDOWN_ACCOUNT_S = 600  # chiave rifiutata, credito finito, permessi: finché non cambia qualcosa si riprova di rado
 
@@ -268,8 +270,8 @@ class LLMRouter:
     # ---------------------------------------------------------------- risposta
     def _open(self, provider: str, messages: list[dict], system_prompt: str, notify):
         s = self.settings
-        if provider == "grok":
-            return _stream_grok(s.secret("grok_api_key"), s["grok_model"], messages, system_prompt)
+        if provider == "groq":
+            return _stream_groq(s.secret("groq_api_key"), s["groq_model"], messages, system_prompt)
         if provider == "gemini":
             return _stream_gemini(s.secret("gemini_api_key"), s["gemini_model"], messages, system_prompt, notify)
         return _stream_ollama(s["ollama_model"], messages, system_prompt)

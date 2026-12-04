@@ -63,12 +63,12 @@ La finestra deve restare aperta; dopo l'avvio può servire un clic perché il br
 
 ## Modello IA
 
-Tre modelli in catena: **Grok** (xAI, `grok-4.7`) → **Gemini** → **Ollama** (locale). Si parte da quello scelto in
+Tre modelli in catena: **Groq** (`openai/gpt-oss-120b`) → **Gemini** → **Ollama** (locale). Si parte da quello scelto in
 Impostazioni e si scende: un modello senza chiave API viene saltato, uno che fallisce (chiave rifiutata, credito
 finito, sovraccarico, rete, nessun testo entro 20-25 secondi, risposta vuota) lascia il posto al successivo con un avviso.
 Il modello locale è l'ultimo ripiego e viene sempre provato.
 
-- Ogni modello usa la **propria** impostazione (`grok_model`, `gemini_model`, `ollama_model`): ripiegare non cambia
+- Ogni modello usa la **propria** impostazione (`groq_model`, `gemini_model`, `ollama_model`): ripiegare non cambia
   nulla di ciò che hai scelto. Scegliendo «Gemini» la catena parte da Gemini, scegliendo «Ollama» resta solo il locale.
 - Un modello che ha fallito viene escluso dai turni successivi, per non pagare ogni volta il tentativo a vuoto:
   60 secondi dopo sovraccarico, errori di rete o 429; 10 minuti dopo 401/402/403/404 (chiave, credito, permessi).
@@ -76,12 +76,12 @@ Il modello locale è l'ultimo ripiego e viene sempre provato.
   aspetta la scadenza: utile dopo aver ricaricato il credito.
 - Se un modello fallisce **dopo** aver iniziato a rispondere, l'errore viene mostrato e non si passa a un altro modello:
   non si può ricucire una risposta a metà.
-- Grok usa la Responses API di xAI con ragionamento `low`: al livello predefinito (`high`) il primo testo arriva
-  troppo tardi per un assistente vocale. Con `grok_model` diverso da `grok-4.7` che rifiuta il parametro, si riprova senza.
+- Groq usa l'API compatibile OpenAI (`api.groq.com/openai/v1`) con ragionamento al minimo e non incluso nella risposta
+  (`low` per GPT-OSS, `none` per Qwen). Se un modello rifiuta il parametro, si riprova senza.
 - Gemini: modello predefinito `gemini-3.5-flash-lite`; in caso di sovraccarico si prova
   `gemini-3.1-flash-lite` e poi `gemma-4-26b-a4b-it`, prima di passare a Ollama.
 
-Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `XAI_API_KEY`, `GEMINI_API_KEY`,
+Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ_API_KEY`, `GEMINI_API_KEY`,
 `CARTESIA_API_KEY`.
 
 ## Comandi
@@ -95,7 +95,7 @@ azzera, schermo intero.
 - Il server ascolta solo su `127.0.0.1` e rifiuta richieste da altri siti.
 - La wake-word è riconosciuta sul PC e l'audio non viene salvato.
 - Il riconoscimento dei comandi è quello del browser: l'audio del microfono va ai server di Google (Chrome) o Microsoft (Edge).
-- Con Grok il testo e la memoria vanno a xAI, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama); con Cartesia il testo da leggere va a Cartesia.
+- Con Groq il testo e la memoria vanno a Groq, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama); con Cartesia il testo da leggere va a Cartesia.
 - Il meteo è attivo solo se imposti una città (inviata a Open-Meteo).
 - Le chiavi API in `jarvis_settings.json` sono cifrate con AES-256-GCM (`enc:v1:...`). La chiave maestra da 256 bit
   si crea al primo salvataggio in `%LOCALAPPDATA%\JARVIS\master.key` (Linux/macOS: `~/.config/jarvis/master.key`),

@@ -1,4 +1,4 @@
-"""Catena LLM Grok -> Gemini -> Ollama. Esegui con: python -m unittest discover -s tests"""
+"""Catena LLM Groq -> Gemini -> Ollama. Esegui con: python -m unittest discover -s tests"""
 
 import asyncio
 import os
@@ -30,8 +30,8 @@ def provider(name, calls, texts=("Pronto.",), error=None, error_after=None, hang
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
-    def make(self, grok=None, gemini=None, ollama=None, keys=("grok", "gemini"), **patch):
-        env = mock.patch.dict(os.environ, {"XAI_API_KEY": "", "GEMINI_API_KEY": ""})
+    def make(self, groq=None, gemini=None, ollama=None, keys=("groq", "gemini"), **patch):
+        env = mock.patch.dict(os.environ, {"GROQ_API_KEY": "", "GEMINI_API_KEY": ""})
         env.start()
         self.addCleanup(env.stop)
         folder = tempfile.TemporaryDirectory()
@@ -39,9 +39,9 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         path = Path(folder.name) / "s.json"
         path.write_text("{}", encoding="utf-8")
         settings = Settings(path, key_path=Path(folder.name) / "master.key")
-        settings.update({**{f"{k}_api_key": "chiave" for k in keys}, "grok_model": "g-mod", "gemini_model": "m-mod", **patch})
+        settings.update({**{f"{k}_api_key": "chiave" for k in keys}, "groq_model": "g-mod", "gemini_model": "m-mod", **patch})
         self.calls, self.messages, self.notices = [], [], []
-        for name, error in (("grok", grok), ("gemini", gemini), ("ollama", ollama)):
+        for name, error in (("groq", groq), ("gemini", gemini), ("ollama", ollama)):
             patcher = mock.patch.object(llm, f"_stream_{name}", provider(name, self.calls, error=error))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -50,88 +50,88 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def ask(self, router):
         return [t async for t in router.stream(MESSAGES, "sys", self.notices.append)]
 
-    async def test_grok_is_primary_when_available(self):
+    async def test_groq_is_primary_when_available(self):
         router = self.make()
         self.assertEqual(await self.ask(router), ["Pronto."])
-        self.assertEqual(self.calls, ["grok"])
+        self.assertEqual(self.calls, ["groq"])
 
-    async def test_missing_grok_key_goes_straight_to_gemini_without_noise(self):
+    async def test_missing_groq_key_goes_straight_to_gemini_without_noise(self):
         router = self.make(keys=("gemini",))
         await self.ask(router)
         self.assertEqual(self.calls, ["gemini"])
         self.assertEqual(self.notices, [])
         self.assertTrue(router.status()["fallback"])
 
-    async def test_grok_failure_falls_back_to_gemini_then_skips_grok_next_time(self):
-        router = self.make(grok=LLMError("Grok HTTP 503: overload", 503))
+    async def test_groq_failure_falls_back_to_gemini_then_skips_groq_next_time(self):
+        router = self.make(groq=LLMError("Groq HTTP 503: overload", 503))
         await self.ask(router)
         await self.ask(router)
-        self.assertEqual(self.calls, ["grok", "gemini", "gemini"])  # il secondo turno non perde tempo con Grok
+        self.assertEqual(self.calls, ["groq", "gemini", "gemini"])  # il secondo turno non perde tempo con Groq
         self.assertEqual(len(self.notices), 1)
-        self.assertEqual(router.status()["cooling"]["grok"]["reason"], "busy")
+        self.assertEqual(router.status()["cooling"]["groq"]["reason"], "busy")
 
     async def test_chain_ends_on_the_local_model(self):
-        router = self.make(grok=LLMError("x", 429), gemini=LLMError("y", 429))
+        router = self.make(groq=LLMError("x", 429), gemini=LLMError("y", 429))
         await self.ask(router)
-        self.assertEqual(self.calls, ["grok", "gemini", "ollama"])
+        self.assertEqual(self.calls, ["groq", "gemini", "ollama"])
 
     async def test_all_failing_reports_every_error(self):
-        router = self.make(grok=LLMError("a"), gemini=LLMError("b"), ollama=LLMError("c"))
+        router = self.make(groq=LLMError("a"), gemini=LLMError("b"), ollama=LLMError("c"))
         with self.assertRaises(LLMError) as ctx:
             await self.ask(router)
         for text in ("a", "b", "c"):
             self.assertIn(text, str(ctx.exception))
 
     async def test_credit_or_key_errors_wait_longer_than_overload(self):
-        router = self.make(grok=LLMError("Grok HTTP 403", 403))
+        router = self.make(groq=LLMError("Groq HTTP 403", 403))
         await self.ask(router)
-        cooling = router.status()["cooling"]["grok"]
+        cooling = router.status()["cooling"]["groq"]
         self.assertEqual(cooling["reason"], "account")
         self.assertGreater(cooling["seconds"], llm.COOLDOWN_BUSY_S)
 
     async def test_failure_after_first_text_is_not_stitched_to_another_model(self):
         router = self.make()
-        with mock.patch.object(llm, "_stream_grok", provider("grok", self.calls, texts=("Uno.", "Due."), error=LLMError("caduta"), error_after=0)):
+        with mock.patch.object(llm, "_stream_groq", provider("groq", self.calls, texts=("Uno.", "Due."), error=LLMError("caduta"), error_after=0)):
             seen = []
             with self.assertRaises(LLMError):
                 async for text in router.stream(MESSAGES, "sys"):
                     seen.append(text)
         self.assertEqual(seen, ["Uno."])
-        self.assertEqual(self.calls, ["grok"])  # niente risposta doppia da Gemini
+        self.assertEqual(self.calls, ["groq"])  # niente risposta doppia da Gemini
 
     async def test_slow_first_text_triggers_fallback(self):
         router = self.make()
-        with mock.patch.object(llm, "_stream_grok", provider("grok", self.calls, hang=True)), mock.patch.dict(llm.FIRST_TEXT_TIMEOUT_S, {"grok": 0.05}):
+        with mock.patch.object(llm, "_stream_groq", provider("groq", self.calls, hang=True)), mock.patch.dict(llm.FIRST_TEXT_TIMEOUT_S, {"groq": 0.05}):
             self.assertEqual(await self.ask(router), ["Pronto."])
-        self.assertEqual(self.calls, ["grok", "gemini"])
+        self.assertEqual(self.calls, ["groq", "gemini"])
 
     async def test_empty_reply_triggers_fallback(self):
         router = self.make()
-        with mock.patch.object(llm, "_stream_grok", provider("grok", self.calls, texts=())):
+        with mock.patch.object(llm, "_stream_groq", provider("groq", self.calls, texts=())):
             await self.ask(router)
-        self.assertEqual(self.calls, ["grok", "gemini"])
+        self.assertEqual(self.calls, ["groq", "gemini"])
 
-    async def test_explicit_gemini_never_calls_grok(self):
+    async def test_explicit_gemini_never_calls_groq(self):
         router = self.make(provider="gemini")
         await self.ask(router)
         self.assertEqual(self.calls, ["gemini"])
 
     async def test_resume_and_automatic_recovery(self):
-        router = self.make(grok=LLMError("x", 503))
+        router = self.make(groq=LLMError("x", 503))
         await self.ask(router)
         router.resume("Riprovo.")
         await self.ask(router)
-        self.assertEqual(self.calls, ["grok", "gemini", "grok", "gemini"])  # Grok ritentato, ancora giù
+        self.assertEqual(self.calls, ["groq", "gemini", "groq", "gemini"])  # Groq ritentato, ancora giù
         self.calls.clear()
-        with mock.patch.object(llm, "_stream_grok", provider("grok", self.calls)):
-            router._until["grok"] = (0, "busy")  # esclusione scaduta
+        with mock.patch.object(llm, "_stream_groq", provider("groq", self.calls)):
+            router._until["groq"] = (0, "busy")  # esclusione scaduta
             await self.ask(router)
-        self.assertEqual(self.calls, ["grok"])
-        self.assertIn("Grok è di nuovo disponibile.", self.messages)
+        self.assertEqual(self.calls, ["groq"])
+        self.assertIn("Groq è di nuovo disponibile.", self.messages)
         self.assertEqual(router.status()["cooling"], {})
 
     async def test_each_provider_keeps_its_own_model(self):
-        router = self.make(grok=LLMError("x", 503))
+        router = self.make(groq=LLMError("x", 503))
         seen = []
 
         def spy(name):
@@ -140,10 +140,10 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                 yield "ok"
             return run
 
-        with mock.patch.object(llm, "_stream_grok", spy("grok")), mock.patch.object(llm, "_stream_gemini", spy("gemini")):
+        with mock.patch.object(llm, "_stream_groq", spy("groq")), mock.patch.object(llm, "_stream_gemini", spy("gemini")):
             await self.ask(router)
-        self.assertEqual(seen, [("grok", "g-mod")])
-        self.assertEqual((router.settings["grok_model"], router.settings["gemini_model"]), ("g-mod", "m-mod"))
+        self.assertEqual(seen, [("groq", "g-mod")])
+        self.assertEqual((router.settings["groq_model"], router.settings["gemini_model"]), ("g-mod", "m-mod"))
 
 
 async def lines(*items):
@@ -151,21 +151,22 @@ async def lines(*items):
         yield item
 
 
-class GrokStreamParsingTests(unittest.IsolatedAsyncioTestCase):
+class GroqStreamParsingTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_answer_text_is_extracted(self):
         stream = lines(
-            b"event: response.created\n",
-            b'data: {"type":"response.created"}\n',
-            b'data: {"type":"response.reasoning_summary_text.delta","delta":"penso"}\n',
-            b'data: {"type":"response.output_text.delta","delta":"Buon"}\n',
-            b'data: {"type":"response.output_text.delta","delta":"giorno."}\n',
-            b'data: {"type":"response.completed","response":{"x":"' + b"a" * 200_000 + b'"}}\n',  # riga enorme (ragionamento cifrato)
-            b'data: {"type":"response.output_text.delta","delta":"MAI"}\n',
+            b": keep-alive\n",
+            b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n',
+            b'data: {"choices":[{"delta":{"reasoning":"penso"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"Buon"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"giorno."}}]}\n',
+            b'data: {"choices":[],"usage":{}}\n',
+            b"data: [DONE]\n",
+            b'data: {"choices":[{"delta":{"content":"MAI"}}]}\n',
         )
         self.assertEqual([t async for t in llm._sse_text(stream)], ["Buon", "giorno."])
 
     async def test_failed_event_raises(self):
-        stream = lines(b'data: {"type":"response.failed","response":{"error":{"message":"quota esaurita"}}}\n')
+        stream = lines(b'data: {"error":{"message":"quota esaurita"}}\n')
         with self.assertRaises(LLMError) as ctx:
             [t async for t in llm._sse_text(stream)]
         self.assertIn("quota esaurita", str(ctx.exception))

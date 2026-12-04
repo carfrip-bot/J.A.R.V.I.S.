@@ -4,12 +4,12 @@ import json
 import os
 import sys
 
-from .config import GEMINI_MODELS, GROK_MODELS, KEY_FILE, OLLAMA_MODELS, SETTINGS_FILE
+from .config import GEMINI_MODELS, GROQ_MODELS, KEY_FILE, OLLAMA_MODELS, SETTINGS_FILE
 from .secrets_store import PREFIX, KeyStore
 
 DEFAULTS = {
-    "provider": "grok",  # primo anello della catena Grok -> Gemini -> Ollama
-    "grok_model": GROK_MODELS[0],
+    "provider": "groq",  # primo anello della catena Groq -> Gemini -> Ollama
+    "groq_model": GROQ_MODELS[0],
     "ollama_model": OLLAMA_MODELS[0],
     "gemini_model": GEMINI_MODELS[0],
     "tts_engine": "auto",
@@ -21,19 +21,19 @@ DEFAULTS = {
     "city": "",
     "wake_enabled": True,
     "wake_phrases": "ciao jarvis, svegliati jarvis",
-    "grok_api_key": "",
+    "groq_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
     "cartesia_admin_key": "",
 }
 SECRETS = {
-    "grok_api_key": "XAI_API_KEY",
+    "groq_api_key": "GROQ_API_KEY",
     "gemini_api_key": "GEMINI_API_KEY",
     "cartesia_api_key": "CARTESIA_API_KEY",
     "cartesia_admin_key": "CARTESIA_ADMIN_API_KEY",  # facoltativa: serve solo a leggere il saldo crediti
 }
 CHOICES = {
-    "provider": {"grok", "gemini", "ollama"},
+    "provider": {"groq", "gemini", "ollama"},
     "tts_engine": {"auto", "supertonic", "piper", "cartesia"},
     "quality": {5, 8, 12},
 }
@@ -71,6 +71,8 @@ class Settings:
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 self.data.update({k: v for k, v in stored.items() if k in DEFAULTS})
+                if self.data["provider"] not in CHOICES["provider"]:  # es. file della versione con xAI
+                    self.data["provider"] = DEFAULTS["provider"]
             except (OSError, ValueError, AttributeError):
                 print(f"[settings] {path.name} illeggibile, uso i valori predefiniti.")
             self._unlock_secrets()

@@ -9,7 +9,7 @@ from aiohttp import WSMsgType, web
 from aiohttp.web_runner import GracefulExit
 
 from . import __version__
-from .config import GEMINI_MODELS, GROK_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
+from .config import GEMINI_MODELS, GROQ_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
 from .llm import LLMError, LLMRouter, installed_ollama_models
 from .memory import MemoryStore
 from .settings import Settings
@@ -231,7 +231,7 @@ async def get_settings(request: web.Request):
     local = await installed_ollama_models()
     return web.json_response({
         "settings": state.settings.public(),
-        "models": {"grok": GROK_MODELS, "ollama": local or OLLAMA_MODELS, "gemini": GEMINI_MODELS},
+        "models": {"groq": GROQ_MODELS, "ollama": local or OLLAMA_MODELS, "gemini": GEMINI_MODELS},
         "ollama_online": bool(local),
     })
 
@@ -247,7 +247,7 @@ async def post_settings(request: web.Request):
     if not isinstance(patch, dict):
         raise web.HTTPBadRequest()
     state.settings.update(patch)
-    for provider in ("grok", "gemini"):
+    for provider in ("groq", "gemini"):
         if patch.get(f"{provider}_api_key"):  # chiave nuova: può avere credito, si riprova subito
             state.llm.resume_provider(provider, f"Chiave {provider.title()} aggiornata: riprovo.")
     if patch.get("cartesia_api_key"):  # chiave nuova: può avere credito, si riprova subito
@@ -272,7 +272,7 @@ async def get_voices(request: web.Request):
 
 
 async def resume_llm(request: web.Request):
-    """Riprova subito Grok e Gemini senza aspettare la fine dell'esclusione."""
+    """Riprova subito Groq e Gemini senza aspettare la fine dell'esclusione."""
     state: State = request.app[STATE]
     state.llm.resume("Riprovo con i modelli cloud.")
     return web.json_response({"llm": state.llm.status()})

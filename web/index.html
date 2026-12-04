@@ -249,14 +249,14 @@
     <div class="grid">
       <label>Motore IA
         <select name="provider">
-          <option value="grok">Cloud · Grok, poi Gemini, poi locale</option>
+          <option value="groq">Cloud · Groq, poi Gemini, poi locale</option>
           <option value="gemini">Cloud · Gemini, poi locale</option>
           <option value="ollama">Locale · Ollama</option>
         </select>
       </label>
-      <label>Modello Grok
-        <input name="model_grok" list="models-grok">
-        <datalist id="models-grok"></datalist>
+      <label>Modello Groq
+        <input name="model_groq" list="models-groq">
+        <datalist id="models-groq"></datalist>
       </label>
       <label>Modello Gemini
         <input name="model_gemini" list="models-gemini">
@@ -301,8 +301,8 @@
           <option value="12">Massima</option>
         </select>
       </label>
-      <label>Chiave API Grok (xAI) <span data-has="grok_api_key"></span>
-        <input type="password" name="grok_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      <label>Chiave API Groq <span data-has="groq_api_key"></span>
+        <input type="password" name="groq_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
       </label>
       <label>Chiave API Gemini <span data-has="gemini_api_key"></span>
         <input type="password" name="gemini_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">

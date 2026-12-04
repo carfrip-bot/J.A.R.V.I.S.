@@ -256,7 +256,7 @@ function renderTtsStatus(tts) {
 }
 
 function renderLlmStatus(llm, s) {
-  const names = { grok: "Grok", gemini: "Gemini" };
+  const names = { groq: "Groq", gemini: "Gemini" };
   const why = { account: "chiave, credito o permessi", busy: "sovraccarico o rete" };
   const wait = (seconds) => (seconds >= 60 ? `${Math.ceil(seconds / 60)} min` : `${Math.max(1, seconds)} s`);
   const parts = [];
@@ -275,7 +275,7 @@ const handlers = {
     app.info = data;
     const s = data.settings;
     setText("version", data.version);
-    setText("mod-llm", { grok: "GROK", gemini: "GEMINI", ollama: "LOCALE" }[data.llm.active]);
+    setText("mod-llm", { groq: "GROQ", gemini: "GEMINI", ollama: "LOCALE" }[data.llm.active]);
     $("#mod-llm").classList.toggle("warn", data.llm.fallback);
     setText("mod-llm-sub", data.llm.fallback ? `${data.model} · riserva` : data.model);
     renderLlmStatus(data.llm, s);
@@ -488,7 +488,7 @@ async function api(path, options) {
 }
 
 // Ogni modello della catena ha la propria impostazione: cambiare motore o ripiegare non tocca le altre.
-const PROVIDERS = ["grok", "gemini", "ollama"];
+const PROVIDERS = ["groq", "gemini", "ollama"];
 
 function showModelFields() {
   const shown = PROVIDERS.slice(PROVIDERS.indexOf(form.provider.value));
@@ -549,7 +549,7 @@ async function openSettings() {
   for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases"]) form[name].value = s[name];
   form.wake_enabled.checked = s.wake_enabled;
   form.speed_out.value = `${Number(s.speed).toFixed(2)}×`;
-  setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Grok o Gemini." : "");
+  setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Groq o Gemini." : "");
   for (const name of VOICE_ENGINES) form[`voice_${name}`].replaceChildren();
   fillModels();
   fillSecrets();
@@ -575,7 +575,7 @@ async function saveSettings() {
   for (const name of PROVIDERS) {
     if (form[`model_${name}`].value.trim()) patch[`${name}_model`] = form[`model_${name}`].value.trim();
   }
-  for (const name of ["grok_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key"]) {
+  for (const name of ["groq_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key"]) {
     if (form[name].value.trim()) patch[name] = form[name].value.trim();
     form[name].value = "";
   }

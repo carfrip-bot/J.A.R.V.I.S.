@@ -24,8 +24,8 @@ PORT = 8765
 # Provati in ordine quando il modello scelto è sovraccarico o oltre quota.
 GEMINI_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-26b-a4b-it")
 
-GROK_BASE = "https://api.x.ai/v1"
-GROK_MODELS = ["grok-4.7"]
+GROQ_BASE = "https://api.groq.com/openai/v1"
+GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 
 OLLAMA_BASE = "http://localhost:11434"
 OLLAMA_MODELS = ["gemma4:e4b"]
