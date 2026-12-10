@@ -84,6 +84,44 @@ Il modello locale è l'ultimo ripiego e viene sempre provato.
 Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ_API_KEY`, `GEMINI_API_KEY`,
 `CARTESIA_API_KEY`.
 
+## Posta e calendario
+
+Chiedi «controlla la mia giornata», «che impegni ho», «che devo fare domani», «che impegni ho venerdì / questa settimana /
+la prossima settimana», «qual è il mio prossimo impegno», «controlla le mail importanti». JARVIS riconosce queste frasi in
+locale e risponde da solo, senza passare dal modello: è più veloce, funziona anche senza cloud e il contenuto non va ai
+servizi AI. Frasi generiche come «che devo fare per una carbonara» restano al modello: le richieste ambigue contano solo
+con un giorno («che devo fare domani»). Si disattiva da Impostazioni.
+
+Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). È tutto in **sola lettura**: JARVIS
+non scrive, non cancella e non segna le mail come lette.
+
+| Tipo | Per | Credenziali |
+|---|---|---|
+| IMAP | posta di Gmail, iCloud, Fastmail, Yahoo, Aruba, Zoho e di qualsiasi casella | utente + password per le app |
+| Indirizzo iCal | Google Calendar (indirizzo segreto), Outlook.com (calendario pubblicato), qualsiasi `.ics` | solo l'indirizzo |
+| CalDAV | iCloud, Fastmail, Nextcloud, Synology | utente + password per le app |
+| Microsoft | Outlook.com, Hotmail, Microsoft 365: posta e calendario | app gratuita su Entra + collegamento con codice |
+
+- **Microsoft** ha chiuso IMAP con password (Outlook.com dal 16 settembre 2024, Exchange Online già prima) e non offre CalDAV:
+  si passa da Microsoft Graph. Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova registrazione
+  («account in qualsiasi directory e account Microsoft personali»), poi Autenticazione → «Consenti flussi per client pubblici»
+  = Sì, e Autorizzazioni API (delegate) `Mail.Read` e `Calendars.Read`. Si copia l'ID applicazione in JARVIS, si preme
+  «Collega» e si conferma su microsoft.com/devicelogin con il codice mostrato. Alcune organizzazioni richiedono
+  l'approvazione dell'amministratore.
+- **Google**: la posta di un Gmail personale si legge con IMAP e una «password per le app» (serve la verifica in due passaggi;
+  gli account di lavoro possono avere le password per le app disattivate dall'amministratore). Il calendario con l'indirizzo
+  segreto iCal. L'accesso con OAuth non c'è: finché l'app resta in modalità test, Google fa scadere il collegamento ogni 7 giorni.
+- Gli indirizzi iCal sono riservati (chi li ha vede il calendario) e, come password e token, sono **cifrati** con la stessa
+  chiave maestra delle chiavi API, in `jarvis_accounts.json`.
+- Un account che non risponde viene segnalato a voce e non nasconde gli altri; se falliscono tutti i calendari JARVIS non dice
+  «non hai impegni».
+- **Mail importanti**: sono quelle non lette degli ultimi giorni (`mail_days`, 7 di base) con la stella, priorità alta, di un
+  mittente VIP (Impostazioni: indirizzi, domini o nomi), oppure risposte indirizzate a te. Newsletter, notifiche
+  automatiche e indirizzi `no-reply` non contano mai. Sono regole semplici, non un giudizio sul contenuto.
+- Il riepilogo letto a voce non viene mandato ai modelli cloud nei turni successivi: nella conversazione resta solo una nota.
+  Per chiedere altro sullo stesso argomento ripeti la richiesta («che impegni ho domani»).
+- Il fuso orario è quello del computer; per cambiarlo imposta `timezone` (es. `Europe/Rome`) in `jarvis_settings.json`.
+
 ## Comandi
 
 `Spazio` parla / interrompi ascolto · `Invio` invia · `Esc` ferma tutto.
@@ -111,6 +149,7 @@ azzera, schermo intero.
 ```
 main.py          avvio server + browser
 jarvis/          server, llm, tts, memoria, telemetria, impostazioni
+jarvis/agenda/   posta e calendario: fonti, account, frasi, riepilogo parlato
 web/             index.html, style.css, app.js, reactor.js, voice.js, wake.js
 tests/           python -m unittest discover -s tests
 ```

@@ -1,0 +1,412 @@
+"""Fonti di posta e calendario. Solo lettura: JARVIS non scrive, non cancella e non segna le mail come lette.
+
+imap       posta di qualsiasi provider (Gmail con password per le app, iCloud, Fastmail, Aruba, ...)
+ics        calendario da indirizzo iCal (anche l'indirizzo segreto di Google Calendar o quello pubblicato da Outlook.com)
+caldav     calendari CalDAV (iCloud, Fastmail, Nextcloud, ...)
+microsoft  posta e calendario Outlook/Microsoft 365 tramite Microsoft Graph (Microsoft ha chiuso IMAP con password)
+"""
+
+import asyncio
+import email
+import imaplib
+import re
+import socket
+import ssl
+import time
+import xml.etree.ElementTree as ET
+from datetime import date, datetime, timedelta, timezone
+from email.policy import default as email_policy
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
+from urllib.parse import quote, urlencode, urljoin
+
+from .ical import parse_events
+from .models import Event, MailItem, MailSummary, SourceError
+
+MIN_IMPORTANT_SCORE = 2
+MAX_MESSAGES = 60
+BULK_SENDER = re.compile(r"(^|[._-])(no-?reply|do-?not-?reply|donotreply|newsletter|notifications?|mailer-daemon|bounce|alerts?|marketing|promo\w*)($|[._-])", re.I)
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+MICROSOFT_MAIL_HOSTS = ("outlook.com", "office365.com", "hotmail.com", "live.com", "outlook.it", "hotmail.it")
+
+
+def vip_list(text: str) -> list[str]:
+    return [v.strip().lower() for v in re.split(r"[,;\n]", text or "") if v.strip()]
+
+
+def score_mail(*, name: str, address: str, flagged=False, high=False, bulk=False, reply=False, direct=False, focused=False, vips=()) -> int:
+    """Più alto = più importante. Le newsletter e le notifiche automatiche valgono sempre meno di zero."""
+    if bulk or BULK_SENDER.search(address.split("@")[0]):
+        return -5
+    who = f"{name} {address}".lower()
+    return 3 * flagged + 3 * high + 3 * any(v in who for v in vips) + reply + direct + focused
+
+
+def _summary(found: list[MailItem], since: datetime) -> MailSummary:
+    recent = [m for m in found if m.received >= since and m.score > -5]
+    important = sorted((m for m in recent if m.important), key=lambda m: m.received, reverse=True)
+    return MailSummary(important, len(recent))
+
+
+# ----------------------------------------------------------------------------------------------- IMAP
+def parse_fetch(data) -> list[tuple[bytes, bytes]]:
+    """(metadati, intestazioni) per ogni messaggio, qualunque sia l'ordine in cui il server mette FLAGS."""
+    messages: list[list] = []
+    for part in data or []:
+        if isinstance(part, tuple):
+            messages.append([part[0], part[1], b""])
+        elif isinstance(part, bytes) and messages:
+            messages[-1][2] += part
+    return [(meta + b" " + tail, headers) for meta, headers, tail in messages]
+
+
+HEADER_FIELDS = "FROM TO SUBJECT DATE IMPORTANCE X-PRIORITY LIST-UNSUBSCRIBE PRECEDENCE AUTO-SUBMITTED IN-REPLY-TO"
+
+
+def mail_from_headers(meta: bytes, raw: bytes, me: str, vips, source: str) -> MailItem:
+    headers = email.message_from_bytes(raw, policy=email_policy)
+    name, address = parseaddr(str(headers.get("From", "")))
+    flags = re.search(rb"FLAGS \(([^)]*)\)", meta)
+    flagged = bool(flags) and b"\\flagged" in flags.group(1).lower()
+    auto = str(headers.get("Auto-Submitted", "no")).strip().lower() not in ("", "no")
+    bulk = bool(headers.get("List-Unsubscribe")) or str(headers.get("Precedence", "")).strip().lower() in ("bulk", "list", "junk") or auto
+    high = str(headers.get("Importance", "")).strip().lower() == "high" or str(headers.get("X-Priority", "")).strip()[:1] in ("1", "2")
+    recipients = [a.lower() for _, a in getaddresses([str(headers.get("To", ""))])]
+    score = score_mail(
+        name=name, address=address, flagged=flagged, high=high, bulk=bulk, vips=vips,
+        reply=bool(headers.get("In-Reply-To")), direct=bool(me) and me in recipients,
+    )
+    try:
+        received = parsedate_to_datetime(str(headers.get("Date", "")))
+        if received.tzinfo is None:
+            received = received.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        received = datetime.now(timezone.utc)
+    subject = " ".join(str(headers.get("Subject", "")).split()) or "(senza oggetto)"
+    return MailItem(name or address or "mittente sconosciuto", subject, received, score >= MIN_IMPORTANT_SCORE, score, source)
+
+
+class IMAPSource:
+    has_mail, has_calendar = True, False
+
+    def __init__(self, label: str, host: str, port: int, username: str, password: str, ssl_on: bool = True):
+        self.label, self.host, self.port, self.username, self.password, self.ssl_on = label, host, port, username, password, ssl_on
+
+    def _fetch(self, since: datetime, vips) -> MailSummary:
+        if self.host.lower().endswith(MICROSOFT_MAIL_HOSTS):
+            raise SourceError("Microsoft non accetta più la password per IMAP: collega l'account scegliendo «Microsoft».")
+        client = None
+        try:
+            client = (imaplib.IMAP4_SSL if self.ssl_on else imaplib.IMAP4)(self.host, self.port, timeout=15)
+            try:
+                client.login(self.username.strip(), self.password.replace(" ", ""))
+            except imaplib.IMAP4.error as exc:
+                # Gmail often returns useful codes such as AUTHENTICATIONFAILED or
+                # [ALERT] Application-specific password required. Keep the server
+                # diagnostic, but never include the supplied credentials.
+                detail = " ".join(str(part) for part in exc.args).strip()
+                if len(detail) > 240:
+                    detail = detail[:237] + "..."
+                hint = f"Dettaglio Gmail/IMAP: {detail}" if detail else "Il server ha rifiutato il login."
+                raise SourceError(
+                    f"{hint} Controlla che l'utente sia l'indirizzo Gmail completo, "
+                    "che la password sia una password per le app e che IMAP sia attivo."
+                ) from None
+            if client.select("INBOX", readonly=True)[0] != "OK":  # sola lettura: le mail restano «non lette»
+                raise SourceError("Non riesco ad aprire la posta in arrivo.")
+            day = f"{since.day:02d}-{MONTHS_EN[since.month - 1]}-{since.year}"
+            uids = (client.uid("SEARCH", None, "UNSEEN", "SINCE", day)[1][0] or b"").split()[-MAX_MESSAGES:]
+            if not uids:
+                return MailSummary([], 0)
+            reply = client.uid("FETCH", b",".join(uids).decode(), f"(FLAGS BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")[1]
+            me = self.username.lower() if "@" in self.username else ""
+            found = []
+            for meta, raw in parse_fetch(reply):
+                try:
+                    found.append(mail_from_headers(meta, raw, me, vips, self.label))
+                except Exception:  # un'intestazione illeggibile non deve nascondere le altre
+                    continue
+            return _summary(found, since)
+        except imaplib.IMAP4.error as exc:
+            detail = " ".join(str(part) for part in exc.args).strip()
+            if len(detail) > 240:
+                detail = detail[:237] + "..."
+            raise SourceError(f"Errore IMAP: {detail or 'comando rifiutato dal server.'}") from None
+        except (OSError, ssl.SSLError, socket.timeout):
+            raise SourceError("Il server di posta non risponde.") from None
+        finally:
+            if client is not None:
+                try:
+                    client.logout()
+                except Exception:
+                    pass
+
+    async def mail(self, since: datetime, vips) -> MailSummary:
+        return await asyncio.to_thread(self._fetch, since, vips)
+
+    async def check(self, tz) -> str:
+        summary = await self.mail(datetime.now(tz) - timedelta(days=7), [])
+        return f"Accesso riuscito: {summary.unread} mail non lette negli ultimi 7 giorni."
+
+
+# ----------------------------------------------------------------------------------------------- ICS
+class ICSSource:
+    has_mail, has_calendar = False, True
+
+    def __init__(self, http, label: str, url: str, tz):
+        self.http, self.label, self.url, self.tz = http, label, url, tz
+
+    async def events(self, start: datetime, end: datetime) -> list[Event]:
+        url = re.sub(r"^webcals?://", "https://", self.url.strip(), flags=re.I)
+        response = await self.http.request("GET", url, headers={"Accept": "text/calendar"})
+        if response.status in (401, 403, 404, 410):
+            raise SourceError("L'indirizzo del calendario non è più valido: rigeneralo e aggiornalo nelle impostazioni.")
+        if response.status >= 400:
+            raise SourceError(f"Il calendario ha risposto con l'errore {response.status}.")
+        text = response.text
+        if "BEGIN:VCALENDAR" not in text:
+            raise SourceError("L'indirizzo non è un calendario iCalendar (.ics).")
+        return await asyncio.to_thread(parse_events, text, start, end, self.tz, self.label)
+
+    async def check(self, tz) -> str:
+        now = datetime.now(tz)
+        found = await self.events(now, now + timedelta(days=30))
+        return f"Calendario letto: {len(found)} eventi nei prossimi 30 giorni."
+
+
+# ----------------------------------------------------------------------------------------------- CalDAV
+_PROPFIND = (
+    b'<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>'
+    b"<d:resourcetype/><d:displayname/><d:current-user-principal/><c:calendar-home-set/><c:supported-calendar-component-set/>"
+    b"</d:prop></d:propfind>"
+)
+_DAV, _CAL = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
+
+
+def parse_multistatus(body: bytes) -> list[dict]:
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        raise SourceError("Risposta CalDAV non valida.") from None
+    entries = []
+    for response in root.iter(f"{_DAV}response"):
+        entry = {"href": (response.findtext(f"{_DAV}href") or "").strip(), "calendar": False, "components": set(), "home": None, "principal": None}
+        for stat in response.findall(f"{_DAV}propstat"):
+            if " 200 " not in f" {stat.findtext(f'{_DAV}status') or ''} ":
+                continue
+            prop = stat.find(f"{_DAV}prop")
+            if prop is None:
+                continue
+            kind = prop.find(f"{_DAV}resourcetype")
+            entry["calendar"] = entry["calendar"] or (kind is not None and kind.find(f"{_CAL}calendar") is not None)
+            entry["components"] |= {c.get("name", "").upper() for c in prop.iter(f"{_CAL}comp")}
+            entry["home"] = entry["home"] or (prop.findtext(f"{_CAL}calendar-home-set/{_DAV}href") or "").strip() or None
+            entry["principal"] = entry["principal"] or (prop.findtext(f"{_DAV}current-user-principal/{_DAV}href") or "").strip() or None
+        entries.append(entry)
+    return entries
+
+
+def _report(start: datetime, end: datetime) -> bytes:
+    fmt = lambda d: d.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return (
+        '<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        "<d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\">"
+        f'<c:time-range start="{fmt(start)}" end="{fmt(end)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>'
+    ).encode()
+
+
+class CalDAVSource:
+    has_mail, has_calendar = False, True
+
+    def __init__(self, http, label: str, url: str, username: str, password: str, tz):
+        self.http, self.label, self.url, self.auth, self.tz = http, label, url.strip(), (username, password), tz
+        self._calendars: list[str] | None = None
+
+    async def _dav(self, method: str, url: str, body: bytes, depth: int):
+        response = await self.http.request(
+            method, url, data=body, auth=self.auth, headers={"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"}
+        )
+        if response.status == 401:
+            raise SourceError("Il server CalDAV ha rifiutato utente o password (per iCloud serve una password specifica per le app).")
+        if response.status >= 400:
+            raise SourceError(f"Il server CalDAV ha risposto con l'errore {response.status}.")
+        return response
+
+    async def calendars(self) -> list[str]:
+        if self._calendars is not None:
+            return self._calendars
+        first = (parse_multistatus((await self._dav("PROPFIND", self.url, _PROPFIND, 0)).body) or [{}])[0]
+        if first.get("calendar"):
+            found = [self.url]
+        else:
+            home = first.get("home")
+            if not home and first.get("principal"):
+                principal = urljoin(self.url, first["principal"])
+                home = ((parse_multistatus((await self._dav("PROPFIND", principal, _PROPFIND, 0)).body) or [{}])[0]).get("home")
+            if not home:
+                raise SourceError("A questo indirizzo CalDAV non trovo i calendari.")
+            home_url = urljoin(self.url, home)
+            listing = parse_multistatus((await self._dav("PROPFIND", home_url, _PROPFIND, 1)).body)
+            found = [urljoin(home_url, e["href"]) for e in listing if e["calendar"] and (not e["components"] or "VEVENT" in e["components"])]
+        self._calendars = found
+        return found
+
+    async def events(self, start: datetime, end: datetime) -> list[Event]:
+        found: dict[tuple, Event] = {}
+        for url in await self.calendars():
+            body = (await self._dav("REPORT", url, _report(start, end), 1)).body
+            try:
+                root = ET.fromstring(body)
+            except ET.ParseError:
+                raise SourceError("Risposta CalDAV non valida.") from None
+            for data in root.iter(f"{_CAL}calendar-data"):
+                if data.text:
+                    for event in await asyncio.to_thread(parse_events, data.text, start, end, self.tz, self.label):
+                        found[(event.title, event.start, event.end)] = event
+        return sorted(found.values(), key=lambda e: (e.start, e.title))
+
+    async def check(self, tz) -> str:
+        now = datetime.now(tz)
+        count = len(await self.events(now, now + timedelta(days=7)))
+        return f"Collegato: {len(await self.calendars())} calendari, {count} eventi nei prossimi 7 giorni."
+
+
+# ----------------------------------------------------------------------------------------------- Microsoft Graph
+AUTHORITY = "https://login.microsoftonline.com"
+GRAPH = "https://graph.microsoft.com/v1.0"
+MS_SCOPE = "offline_access Mail.Read Calendars.Read"
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+_REPLY_PREFIX = re.compile(r"^(re|r|rif|i|aw)\s*:", re.I)
+
+
+def _ms_json(response) -> dict:
+    try:
+        body = response.json()
+        return body if isinstance(body, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _ms_reason(body: dict, fallback: str) -> str:
+    detail = str(body.get("error_description") or body.get("error") or "").split("\r")[0].split("\n")[0]
+    return f"{fallback}: {detail[:160]}" if detail else fallback
+
+
+async def ms_device_start(http, client_id: str, tenant: str) -> dict:
+    response = await http.request("POST", f"{AUTHORITY}/{tenant}/oauth2/v2.0/devicecode", data={"client_id": client_id, "scope": MS_SCOPE})
+    body = _ms_json(response)
+    if response.status >= 400 or "device_code" not in body:
+        raise SourceError(_ms_reason(body, "Microsoft ha rifiutato la richiesta di collegamento (controlla l'ID applicazione)"))
+    return body
+
+
+async def ms_device_wait(http, client_id: str, tenant: str, flow: dict, sleep=asyncio.sleep) -> str:
+    """Attende che l'utente confermi su microsoft.com/devicelogin; restituisce il refresh token."""
+    interval, deadline = int(flow.get("interval", 5)), time.monotonic() + int(flow.get("expires_in", 900))
+    while time.monotonic() < deadline:
+        await sleep(interval)
+        response = await http.request(
+            "POST", f"{AUTHORITY}/{tenant}/oauth2/v2.0/token",
+            data={"grant_type": DEVICE_GRANT, "client_id": client_id, "device_code": flow["device_code"]},
+        )
+        body = _ms_json(response)
+        if body.get("refresh_token"):
+            return body["refresh_token"]
+        error = body.get("error")
+        if error == "authorization_pending":
+            continue
+        if error == "slow_down":
+            interval += 5
+            continue
+        if error == "authorization_declined":
+            raise SourceError("Hai rifiutato l'accesso su Microsoft.")
+        raise SourceError(_ms_reason(body, "Collegamento Microsoft non riuscito"))
+    raise SourceError("Tempo scaduto: l'accesso su Microsoft non è stato confermato.")
+
+
+class MicrosoftAuth:
+    def __init__(self, http, client_id: str, tenant: str, refresh_token: str, save_token):
+        self.http, self.client_id, self.tenant, self.refresh_token, self._save = http, client_id, tenant, refresh_token, save_token
+        self._access, self._expires, self._lock = "", 0.0, asyncio.Lock()
+
+    async def token(self) -> str:
+        async with self._lock:
+            if self._access and time.monotonic() < self._expires - 60:
+                return self._access
+            if not self.refresh_token:
+                raise SourceError("Account Microsoft non ancora collegato: premi «Collega» nelle impostazioni.")
+            response = await self.http.request(
+                "POST", f"{AUTHORITY}/{self.tenant}/oauth2/v2.0/token",
+                data={"grant_type": "refresh_token", "client_id": self.client_id, "refresh_token": self.refresh_token, "scope": MS_SCOPE},
+            )
+            body = _ms_json(response)
+            if "access_token" not in body:
+                if body.get("error") in ("invalid_grant", "interaction_required"):
+                    raise SourceError("L'accesso Microsoft è scaduto o è stato revocato: ricollega l'account dalle impostazioni.")
+                raise SourceError(_ms_reason(body, "Accesso Microsoft non riuscito"))
+            self._access, self._expires = body["access_token"], time.monotonic() + int(body.get("expires_in", 3600))
+            if body.get("refresh_token") and body["refresh_token"] != self.refresh_token:
+                self.refresh_token = body["refresh_token"]  # il refresh token ruota: va conservato quello nuovo
+                self._save(self.refresh_token)
+            return self._access
+
+
+def _graph_time(text: str) -> datetime:
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text.rstrip("Z"))
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+
+class GraphSource:
+    has_mail, has_calendar = True, True
+
+    def __init__(self, http, label: str, auth: MicrosoftAuth, tz):
+        self.http, self.label, self.auth, self.tz = http, label, auth, tz
+
+    async def _get(self, path: str, params: dict) -> dict:
+        token = await self.auth.token()
+        url = f"{GRAPH}{path}?{urlencode(params, quote_via=quote, safe='$,/:')}"
+        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}", "Prefer": 'outlook.timezone="UTC"'})
+        if response.status in (401, 403):
+            raise SourceError("Microsoft ha rifiutato la richiesta: mancano i permessi (Mail.Read, Calendars.Read) o l'accesso è scaduto.")
+        if response.status >= 400:
+            raise SourceError(f"Microsoft ha risposto con l'errore {response.status}.")
+        return _ms_json(response)
+
+    async def events(self, start: datetime, end: datetime) -> list[Event]:
+        iso = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = await self._get("/me/calendarView", {
+            "startDateTime": iso(start), "endDateTime": iso(end), "$top": "100", "$orderby": "start/dateTime",
+            "$select": "subject,start,end,isAllDay,isCancelled,location",
+        })
+        found = []
+        for item in data.get("value", []):
+            if item.get("isCancelled"):
+                continue
+            first, last = _graph_time(item["start"]["dateTime"]).astimezone(self.tz), _graph_time(item["end"]["dateTime"]).astimezone(self.tz)
+            found.append(Event(item.get("subject") or "(senza titolo)", first, last, bool(item.get("isAllDay")), (item.get("location") or {}).get("displayName") or "", self.label))
+        return sorted(found, key=lambda e: (e.start, e.title))
+
+    async def mail(self, since: datetime, vips) -> MailSummary:
+        data = await self._get("/me/mailFolders/inbox/messages", {
+            "$top": "50", "$orderby": "receivedDateTime desc",
+            "$select": "subject,from,receivedDateTime,isRead,importance,flag,inferenceClassification",
+        })
+        found = []
+        for item in data.get("value", []):
+            if item.get("isRead"):
+                continue
+            sender = (item.get("from") or {}).get("emailAddress") or {}
+            name, address = sender.get("name") or "", sender.get("address") or ""
+            subject = item.get("subject") or "(senza oggetto)"
+            score = score_mail(
+                name=name, address=address, vips=vips, high=item.get("importance") == "high",
+                flagged=(item.get("flag") or {}).get("flagStatus") == "flagged",
+                focused=item.get("inferenceClassification") == "focused", reply=bool(_REPLY_PREFIX.match(subject)),
+            )
+            found.append(MailItem(name or address or "mittente sconosciuto", " ".join(subject.split()), _graph_time(item["receivedDateTime"]), score >= MIN_IMPORTANT_SCORE, score, self.label))
+        return _summary(found, since)
+
+    async def check(self, tz) -> str:
+        now = datetime.now(tz)
+        events = await self.events(now, now + timedelta(days=7))
+        summary = await self.mail(now - timedelta(days=7), [])
+        return f"Collegato: {len(events)} eventi nei prossimi 7 giorni, {summary.unread} mail non lette."

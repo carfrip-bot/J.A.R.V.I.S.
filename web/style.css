@@ -215,6 +215,20 @@ dialog h2 { font-size: 15px; margin-bottom: 14px; color: var(--blue); letter-spa
 .grid select, .grid input { font: inherit; font-size: 13px; padding: 7px 9px; color: var(--ice); background: #04142a; border: 1px solid var(--blue-soft); width: 100%; }
 .grid input[type="range"] { padding: 0; accent-color: var(--blue); height: 32px; }
 [data-has] { color: #45f0b5; }
+.accounts { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--blue-faint); }
+.accounts h3 { font-size: 11px; letter-spacing: .1em; color: var(--blue); }
+#account-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+#account-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; font-size: 12px; border: 1px solid var(--blue-faint); }
+#account-list .acc-name { color: var(--ice); font-weight: 600; }
+#account-list small { flex: 1; min-width: 90px; color: var(--muted); }
+#account-list button, #account-add { font: inherit; font-size: 11px; padding: 4px 10px; color: var(--ice); background: #07213f; border: 1px solid var(--blue-soft); cursor: pointer; }
+#account-list button:hover, #account-add:hover { border-color: var(--blue); }
+#account-list button.danger { border-color: var(--danger); }
+#account-add { align-self: flex-start; }
+#account-status { min-height: 12px; overflow-wrap: anywhere; user-select: text; }
+#account-status a { color: var(--blue); }
+#account-status.bad { color: var(--warn); }
+#account-help { overflow-wrap: anywhere; }
 menu { display: flex; gap: 10px; margin-top: 18px; list-style: none; flex-wrap: wrap; }
 menu span { flex: 1; }
 menu button { font: inherit; font-size: 12px; padding: 8px 14px; color: var(--ice); background: #07213f; border: 1px solid var(--blue-soft); cursor: pointer; }

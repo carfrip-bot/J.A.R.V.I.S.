@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import GEMINI_MODELS, GROQ_MODELS, KEY_FILE, OLLAMA_MODELS, SETTINGS_FILE
 from .secrets_store import PREFIX, KeyStore
@@ -21,6 +22,10 @@ DEFAULTS = {
     "city": "",
     "wake_enabled": True,
     "wake_phrases": "ciao jarvis, svegliati jarvis",
+    "agenda_enabled": True,  # «che impegni ho», «controlla le mail importanti»: risposte dagli account collegati
+    "mail_vip": "",  # mittenti sempre importanti: indirizzi, domini o nomi separati da virgola
+    "mail_days": 7,  # le mail non lette più vecchie non si contano
+    "timezone": "",  # vuoto = fuso del computer
     "groq_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
@@ -131,6 +136,15 @@ class Settings:
                 value = min(1.5, max(0.8, value))
             if name == "wake_phrases":
                 value = value[:200]
+            if name == "mail_vip":
+                value = value[:500]
+            if name == "mail_days":
+                value = min(30, max(1, value))
+            if name == "timezone" and value:
+                try:
+                    ZoneInfo(value)
+                except (ZoneInfoNotFoundError, ValueError, OSError):
+                    continue
             if (name.endswith("_model") or name == "wake_phrases") and not value.strip(" ,"):
                 continue
             self.data[name] = value

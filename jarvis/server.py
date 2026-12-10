@@ -9,6 +9,9 @@ from aiohttp import WSMsgType, web
 from aiohttp.web_runner import GracefulExit
 
 from . import __version__
+from .agenda.accounts import AccountError, AccountStore
+from .agenda.models import SourceError
+from .agenda.service import AgendaService
 from .config import GEMINI_MODELS, GROQ_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
 from .llm import LLMError, LLMRouter, installed_ollama_models
 from .memory import MemoryStore
@@ -19,6 +22,8 @@ from .tts import TTSService
 from .wake import MAX_BYTES, WakeDetector, parse_phrases
 
 STATE = web.AppKey("state", object)
+# Al posto di un riepilogo di agenda o posta: nei turni seguenti il modello cloud non deve vederne il contenuto.
+PRIVATE_NOTE = "(Ho letto all'utente un riepilogo di agenda o posta: il contenuto resta sul computer e non viene inviato ai modelli.)"
 WINDOW_CLOSED_AFTER = 20  # secondi senza finestre collegate (un ricarico si ricollega in pochi secondi)
 CSP = (
     "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -32,6 +37,9 @@ class State:
         self.memory = memory or MemoryStore()
         self.tts = TTSService(self.settings, on_change=self.tts_changed)
         self.llm = LLMRouter(self.settings, on_change=self.llm_changed)
+        self.accounts = AccountStore()
+        self.agenda = AgendaService(self.accounts, self.settings)
+        self.ms_flows: dict[str, asyncio.Task] = {}
         self.telemetry = Telemetry(self.settings)
         self.history: list[dict] = []
         self.clients: set[web.WebSocketResponse] = set()
@@ -48,6 +56,7 @@ class State:
             "settings": self.settings.public(),
             "model": self.llm.status()["model"],
             "llm": self.llm.status(),
+            "agenda": self.agenda.summary(),
             "memory_count": self.memory.count(),
             "voice_status": self.voice_status,
             "tts": self.tts.status(),
@@ -137,7 +146,7 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     queue: asyncio.Queue = asyncio.Queue()
     speaker = asyncio.create_task(speak(state, ws, turn, queue, started)) if voice else None
     chunker = SentenceChunker()
-    reply = ""
+    reply, private = "", False
     try:
         state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
         state.history.append({"role": "user", "content": prompt})
@@ -148,7 +157,10 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
             state.spawn(send(ws, {"type": "notice", "message": message}))
 
         try:
-            async for delta in state.llm.stream(state.history, system_prompt, notify):
+            # Agenda e posta si rispondono da sole, senza modello: più veloce, e il contenuto non va ai servizi cloud.
+            agenda = state.agenda.answer(prompt) if state.settings["agenda_enabled"] else None
+            private = agenda is not None
+            async for delta in agenda or state.llm.stream(state.history, system_prompt, notify):
                 if not reply:
                     elapsed = round((time.perf_counter() - started) * 1000)
                     await send(ws, {"type": "first_token", "turn": turn, "ms": elapsed})
@@ -172,7 +184,7 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
         if speaker and not speaker.done():
             speaker.cancel()
         if reply:
-            state.history.append({"role": "assistant", "content": reply})
+            state.history.append({"role": "assistant", "content": PRIVATE_NOTE if private else reply})
         elif state.history and state.history[-1]["role"] == "user":
             state.history.pop()
 
@@ -286,6 +298,69 @@ async def resume_cartesia(request: web.Request):
     return web.json_response({"tts": state.tts.status()})
 
 
+async def get_accounts(request: web.Request):
+    return web.json_response({"accounts": request.app[STATE].accounts.public()})
+
+
+async def post_account(request: web.Request):
+    state: State = request.app[STATE]
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType()
+    try:
+        data = await request.json()
+        item = state.accounts.upsert(data if isinstance(data, dict) else {})
+    except ValueError as exc:  # JSON non valido o AccountError
+        return web.json_response({"error": str(exc) if isinstance(exc, AccountError) else "Richiesta non valida."}, status=400)
+    await state.broadcast(state.info())
+    return web.json_response({"id": item["id"], "accounts": state.accounts.public()})
+
+
+async def delete_account(request: web.Request):
+    state: State = request.app[STATE]
+    account_id = request.match_info["id"]
+    if task := state.ms_flows.pop(account_id, None):
+        task.cancel()
+    state.accounts.delete(account_id)
+    await state.broadcast(state.info())
+    return web.json_response({"accounts": state.accounts.public()})
+
+
+async def test_account(request: web.Request):
+    try:
+        return web.json_response({"ok": True, "message": await request.app[STATE].agenda.check(request.match_info["id"])})
+    except SourceError as exc:
+        return web.json_response({"ok": False, "message": str(exc)})
+
+
+async def connect_microsoft(request: web.Request):
+    """Avvia il collegamento con codice sul dispositivo: l'utente conferma su microsoft.com/devicelogin."""
+    state: State = request.app[STATE]
+    account_id = request.match_info["id"]
+    try:
+        flow = await state.agenda.ms_start(account_id)
+    except SourceError as exc:
+        return web.json_response({"ok": False, "message": str(exc)})
+
+    async def wait():
+        try:
+            await state.agenda.ms_finish(account_id, flow)
+            message = "Account Microsoft collegato."
+        except SourceError as exc:
+            message = f"Collegamento Microsoft non riuscito: {exc}"
+        await state.broadcast({"type": "notice", "message": message})
+        await state.broadcast(state.info())
+
+    if previous := state.ms_flows.pop(account_id, None):
+        previous.cancel()
+    state.ms_flows[account_id] = task = asyncio.create_task(wait())
+    state.tasks.add(task)
+    task.add_done_callback(state.tasks.discard)
+    return web.json_response({
+        "ok": True, "user_code": flow.get("user_code"), "verification_uri": flow.get("verification_uri"),
+        "expires_in": flow.get("expires_in"),
+    })
+
+
 async def get_memory(request: web.Request):
     return web.json_response({"entries": request.app[STATE].memory.facts[-200:]})
 
@@ -378,6 +453,11 @@ def create_app(state: State | None = None) -> web.Application:
     app.router.add_get("/api/voices", get_voices)
     app.router.add_post("/api/tts/cartesia/resume", resume_cartesia)
     app.router.add_post("/api/llm/resume", resume_llm)
+    app.router.add_get("/api/accounts", get_accounts)
+    app.router.add_post("/api/accounts", post_account)
+    app.router.add_delete("/api/accounts/{id}", delete_account)
+    app.router.add_post("/api/accounts/{id}/test", test_account)
+    app.router.add_post("/api/accounts/{id}/microsoft/connect", connect_microsoft)
     app.router.add_get("/api/memory", get_memory)
     app.router.add_delete("/api/memory", delete_memory)
     app.router.add_static("/static", WEB_DIR)

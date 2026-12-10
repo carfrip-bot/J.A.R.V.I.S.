@@ -279,6 +279,7 @@ const handlers = {
     $("#mod-llm").classList.toggle("warn", data.llm.fallback);
     setText("mod-llm-sub", data.llm.fallback ? `${data.model} · riserva` : data.model);
     renderLlmStatus(data.llm, s);
+    if (settingsDialog.open) loadAccounts().catch(() => {});
     const engines = { supertonic: "SUPERTONIC", piper: "PIPER", cartesia: "CARTESIA" };
     setText("mod-tts", engines[data.tts.active]);
     setText("mod-tts-sub", ttsNote(data.tts));
@@ -548,6 +549,10 @@ async function openSettings() {
   form.reset();
   for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases"]) form[name].value = s[name];
   form.wake_enabled.checked = s.wake_enabled;
+  form.agenda_enabled.checked = s.agenda_enabled;
+  form.mail_vip.value = s.mail_vip;
+  setText("account-status", "");
+  loadAccounts().catch((e) => setText("account-status", `Account non disponibili: ${e.message}`));
   form.speed_out.value = `${Number(s.speed).toFixed(2)}×`;
   setText("settings-error", s.provider === "ollama" && !remote.ollama_online ? "Ollama non risponde: avvialo oppure passa a Groq o Gemini." : "");
   for (const name of VOICE_ENGINES) form[`voice_${name}`].replaceChildren();
@@ -568,6 +573,8 @@ async function saveSettings() {
     city: form.city.value,
     wake_enabled: form.wake_enabled.checked,
     wake_phrases: form.wake_phrases.value,
+    agenda_enabled: form.agenda_enabled.checked,
+    mail_vip: form.mail_vip.value,
   };
   for (const name of VOICE_ENGINES) {
     if (form[`voice_${name}`].value) patch[`${name}_voice`] = form[`voice_${name}`].value;
@@ -587,6 +594,160 @@ async function saveSettings() {
   remote.settings = saved.settings;
   fillSecrets();
 }
+
+// ---------------- account di posta e calendario (salvati subito, non con «Salva»)
+const KIND_NAMES = { imap: "Posta IMAP", ics: "Calendario iCal", caldav: "Calendario CalDAV", microsoft: "Microsoft (posta e calendario)" };
+const PRESETS = {
+  imap: {
+    gmail: { label: "Gmail", host: "imap.gmail.com", help: "Gmail: serve una «password per le app» (Account Google → Sicurezza → Verifica in due passaggi → Password per le app). La password normale non funziona." },
+    icloud: { label: "iCloud", host: "imap.mail.me.com", help: "iCloud: utente = il tuo ID Apple, password = password specifica per le app (account.apple.com)." },
+    fastmail: { label: "Fastmail", host: "imap.fastmail.com", help: "Fastmail: password specifica per le app (Impostazioni → Privacy e sicurezza)." },
+    yahoo: { label: "Yahoo", host: "imap.mail.yahoo.com", help: "Yahoo: password per le app (Sicurezza account)." },
+    aruba: { label: "Aruba", host: "imaps.aruba.it", help: "Aruba: utente = indirizzo completo, password della casella." },
+    zoho: { label: "Zoho", host: "imap.zoho.com", help: "Zoho: con la verifica in due passaggi serve una password specifica per le app." },
+  },
+  caldav: {
+    icloud: { label: "iCloud", url: "https://caldav.icloud.com", help: "iCloud: utente = il tuo ID Apple, password = password specifica per le app." },
+    fastmail: { label: "Fastmail", url: "https://caldav.fastmail.com/dav/", help: "Fastmail: password specifica per le app con accesso a CalDAV." },
+  },
+};
+const KIND_HELP = {
+  imap: "Sola lettura: JARVIS non scrive, non cancella e non segna le mail come lette. Outlook/Hotmail non accettano più la password: per loro scegli «Microsoft».",
+  ics: "Google Calendar: impostazioni del calendario → «Indirizzo segreto in formato iCal». Outlook.com: Calendario → Condividi → Pubblica → link ICS (si aggiorna con ritardo). Chi ha l'indirizzo vede il calendario.",
+  caldav: "Per Google usa invece l'indirizzo iCal: CalDAV con password non è più accettato.",
+  microsoft: "Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova (account in qualsiasi directory e personali; Autenticazione: «Consenti flussi per client pubblici» = Sì; Autorizzazioni API delegate: Mail.Read e Calendars.Read). Copia qui l'ID applicazione, salva e premi «Collega».",
+};
+const accountDialog = $("#account-dialog");
+const accountForm = $("#account-form");
+let accounts = [];
+
+async function loadAccounts() {
+  accounts = (await api("/api/accounts")).accounts;
+  renderAccounts();
+}
+
+function accountStatus(content, bad = false) {
+  const box = $("#account-status");
+  box.className = bad ? "tiny bad" : "tiny";
+  box.replaceChildren(content);
+}
+
+function actionButton(text, handler, className = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.className = className;
+  button.addEventListener("click", () => handler().catch((e) => accountStatus(`Operazione fallita: ${e.message}`, true)));
+  return button;
+}
+
+function renderAccounts() {
+  $("#account-list").replaceChildren(...accounts.map((account) => {
+    const row = document.createElement("li");
+    const name = Object.assign(document.createElement("span"), { className: "acc-name", textContent: account.label });
+    const needsLink = account.kind === "microsoft" && !account.has_refresh_token;
+    const kind = Object.assign(document.createElement("small"), { textContent: KIND_NAMES[account.kind] + (needsLink ? " · da collegare" : "") });
+    row.append(name, kind);
+    if (account.kind === "microsoft") row.append(actionButton(needsLink ? "Collega" : "Ricollega", () => connectMicrosoft(account)));
+    row.append(
+      actionButton("Prova", () => testAccount(account)),
+      actionButton("Modifica", async () => openAccountDialog(account)),
+      actionButton("Rimuovi", () => removeAccount(account), "danger"),
+    );
+    return row;
+  }));
+}
+
+async function accountCall(path, method) {
+  const response = await fetch(path, { method });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+async function testAccount(account) {
+  accountStatus(`Provo «${account.label}»…`);
+  const result = await accountCall(`/api/accounts/${account.id}/test`, "POST");
+  accountStatus(`${account.label}: ${result.message}`, !result.ok);
+}
+
+async function removeAccount(account) {
+  if (!confirm(`Rimuovere l'account «${account.label}»?`)) return;
+  accounts = (await accountCall(`/api/accounts/${account.id}`, "DELETE")).accounts;
+  renderAccounts();
+  accountStatus(`Account «${account.label}» rimosso.`);
+}
+
+async function connectMicrosoft(account) {
+  const result = await accountCall(`/api/accounts/${account.id}/microsoft/connect`, "POST");
+  if (!result.ok) return accountStatus(result.message, true);
+  const link = Object.assign(document.createElement("a"), { href: result.verification_uri, target: "_blank", rel: "noopener", textContent: result.verification_uri });
+  const box = document.createElement("span");
+  box.append("Apri ", link, ` e inserisci il codice ${result.user_code} (valido ${Math.round(result.expires_in / 60)} minuti). Poi accedi con l'account Microsoft e accetta.`);
+  accountStatus(box);
+}
+
+function showAccountKind() {
+  const kind = accountForm.kind.value;
+  for (const field of accountForm.querySelectorAll("[data-kind]")) field.hidden = !field.dataset.kind.split(" ").includes(kind);
+  const presets = PRESETS[kind] || {};
+  accountForm.preset.replaceChildren(new Option("Altro (manuale)", ""), ...Object.entries(presets).map(([id, p]) => new Option(p.label, id)));
+  setText("account-help", KIND_HELP[kind]);
+}
+
+function applyPreset() {
+  const preset = (PRESETS[accountForm.kind.value] || {})[accountForm.preset.value];
+  if (!preset) return setText("account-help", KIND_HELP[accountForm.kind.value]);
+  if (preset.host) accountForm.host.value = preset.host;
+  if (preset.url) accountForm.caldav_url.value = preset.url;
+  if (!accountForm.label.value.trim()) accountForm.label.value = preset.label;
+  setText("account-help", preset.help);
+}
+
+function openAccountDialog(account = null) {
+  accountForm.reset();
+  accountForm.dataset.id = account?.id || "";
+  accountForm.kind.disabled = Boolean(account);  // il tipo di un account non cambia: se ne crea un altro
+  accountForm.kind.value = account?.kind || "imap";
+  showAccountKind();
+  setText("account-error", "");
+  for (const tag of accountForm.querySelectorAll("[data-has]")) tag.textContent = account?.[`has_${tag.dataset.has}`] ? "✓ salvata" : "";
+  if (account) {
+    accountForm.label.value = account.label;
+    accountForm.host.value = account.host || "";
+    accountForm.port.value = account.port || 993;
+    accountForm.username.value = account.username || "";
+    accountForm.caldav_url.value = account.url || "";
+    accountForm.client_id.value = account.client_id || "";
+    accountForm.tenant.value = account.tenant || "common";
+  }
+  accountDialog.showModal();
+}
+
+async function saveAccount() {
+  const kind = accountForm.kind.value;
+  const payload = { id: accountForm.dataset.id || undefined, kind, label: accountForm.label.value };
+  if (kind === "imap") Object.assign(payload, { host: accountForm.host.value, port: accountForm.port.value, username: accountForm.username.value, password: accountForm.password.value, ssl: true });
+  if (kind === "ics") payload.url = accountForm.ics_url.value;
+  if (kind === "caldav") Object.assign(payload, { url: accountForm.caldav_url.value, username: accountForm.username.value, password: accountForm.password.value });
+  if (kind === "microsoft") Object.assign(payload, { client_id: accountForm.client_id.value, tenant: accountForm.tenant.value });
+  const response = await fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) return setText("account-error", result.error || `Errore HTTP ${response.status}`);
+  accounts = result.accounts;
+  renderAccounts();
+  accountDialog.close();
+  const saved = accounts.find((a) => a.id === result.id);
+  accountStatus(saved?.kind === "microsoft" && !saved.has_refresh_token ? "Account salvato: ora premi «Collega»." : "Account salvato: premi «Prova» per verificarlo.");
+}
+
+$("#account-add").addEventListener("click", () => openAccountDialog());
+accountForm.kind.addEventListener("change", showAccountKind);
+accountForm.preset.addEventListener("change", applyPreset);
+accountForm.addEventListener("submit", (event) => {
+  if (event.submitter?.value !== "save") return;
+  event.preventDefault();  // il dialogo resta aperto se i dati non sono validi
+  saveAccount().catch((e) => setText("account-error", `Salvataggio fallito: ${e.message}`));
+});
 
 form.provider.addEventListener("change", showModelFields);
 $("#llm-resume").addEventListener("click", () => {

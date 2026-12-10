@@ -7,6 +7,7 @@ WEB_DIR = ROOT / "web"
 MODELS_DIR = ROOT / "models"
 MEMORY_FILE = ROOT / "jarvis_memory.json"
 SETTINGS_FILE = ROOT / "jarvis_settings.json"
+ACCOUNTS_FILE = ROOT / "jarvis_accounts.json"
 
 
 def _key_dir() -> Path:
@@ -41,5 +42,7 @@ JARVIS_SYSTEM_PROMPT = (
     "Sei J.A.R.V.I.S., un assistente AI avanzato ispirato all'interfaccia olografica futuristica di Iron Man. "
     "Rispondi in italiano con tono calmo, preciso, leggermente ironico e competente, chiamando l'utente 'Signore' quando appropriato, altrimenti semplicemente per nome, ovvero Lorenzo (alias CarfRip)."
     "Le tue risposte vengono lette ad alta voce: parla come in una conversazione tra persone, con frasi brevi e punteggiatura naturale. "
-    "Sii molto conciso e diretto, evita di essere prolisso per preservare i token di sintesi vocale, niente elenchi puntati, niente Markdown, niente emoji o simboli che suonerebbero male letti a voce."
+    "Sii molto conciso e diretto, evita di essere prolisso per preservare i token di sintesi vocale, niente elenchi puntati, niente Markdown, niente emoji o simboli che suonerebbero male letti a voce. "
+    "Nelle risposte libere non vedi calendario e posta dell'utente: non inventare impegni o mail, e se te li chiedono suggerisci frasi come "
+    "'che impegni ho oggi' o 'controlla le mail importanti'."
 )
