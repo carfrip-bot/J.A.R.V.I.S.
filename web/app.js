@@ -1,3 +1,5 @@
+import { Armor3D } from "./armor3d.js";
+import { drawBlueprint } from "./blueprint.js";
 import { Reactor } from "./reactor.js";
 import { Listener, Player } from "./voice.js";
 import { WakeMic } from "./wake.js";
@@ -28,6 +30,7 @@ const app = {
 };
 
 const reactor = new Reactor($("#reactor"));
+const armor3d = new Armor3D($("#armor3d"));
 const player = new Player(() => settle());
 let listenPulse = 0;
 
@@ -36,9 +39,16 @@ function fit() {
   const scale = Math.min(innerWidth / 1280, innerHeight / 720);
   document.documentElement.style.setProperty("--scale", scale);
   reactor.resize(scale);
+  armor3d.resize(scale);
+  drawBlueprint($("#blueprint"), scale);
 }
 addEventListener("resize", fit);
 fit();
+
+// Avvio: i pannelli si accendono uno dopo l'altro mentre il reattore si carica.
+document.querySelectorAll("#stage .panel, #stage .holo, #composer, nav").forEach((element, i) => {
+  element.style.setProperty("--d", `${0.6 + i * 0.05}s`);
+});
 
 // ---------------------------------------------------------------- stato
 function setState(state, label) {
@@ -101,8 +111,31 @@ reactor.source = () => {
 };
 
 const meter = $("#meter");
+const armorView = $("#armor-view");
 for (let i = 0; i < 28; i++) meter.append(document.createElement("i"));
+
+// Armatura 3D: le linee di richiamo seguono i punti d'aggancio mentre il modello ruota.
+const LEADER_ROWS = [66.5, 96, 125.5, 155, 184.5, 214]; // centri delle righe a destra, in px del pannello
+const leaders = [...armorView.querySelectorAll(".leaders > g")];
+armor3d.onAnchors = (points) => points.forEach(([x, y], i) => {
+  const [path, dot] = leaders[i].children;
+  const px = (14 + x).toFixed(1);
+  const py = (26 + y).toFixed(1);
+  path.setAttribute("d", `M${px} ${py}h6L128 ${LEADER_ROWS[i]}h13`);
+  dot.setAttribute("cx", px);
+  dot.setAttribute("cy", py);
+});
+armor3d.onLost = () => $("#suit-panel").classList.remove("has-3d");
+armor3d.load("/static/armor.bin").then(() => {
+  $("#suit-panel").classList.add("has-3d");
+  setText("suit-mark", "MARK VII");
+}).catch((error) => console.warn("Armatura 3D non disponibile, uso la sagoma vettoriale:", error));
 setInterval(() => {
+  // il reattore sul petto dell'armatura respira a riposo e pulsa con la voce
+  const breath = 0.3 + 0.2 * Math.sin(performance.now() / 700);
+  const core = Math.max(reactor.level, breath);
+  armorView.style.setProperty("--core", core.toFixed(2));
+  armor3d.core = core;
   const head = Math.floor(performance.now() / 45) % 28;
   const live = app.state === "speaking" || app.state === "listening";
   const lit = live ? Math.round(reactor.level * 28) : app.state === "idle" ? 28 : 0;
@@ -402,7 +435,7 @@ function drawNetwork() {
   canvas.height = 50 * ratio;
   const g = canvas.getContext("2d");
   g.scale(ratio, ratio);
-  g.strokeStyle = "rgba(42,168,255,.15)";
+  g.strokeStyle = "rgba(60,200,255,.15)";
   for (let y = 10; y < 50; y += 13) { g.beginPath(); g.moveTo(0, y); g.lineTo(236, y); g.stroke(); }
   const peak = Math.max(1, ...app.netHistory);
   g.beginPath();
@@ -410,8 +443,8 @@ function drawNetwork() {
   app.netHistory.forEach((v, i) => g.lineTo((i / 59) * 236, 48 - (v / peak) * 44));
   g.lineTo(((app.netHistory.length - 1) / 59) * 236, 50);
   const fill = g.createLinearGradient(0, 0, 0, 50);
-  fill.addColorStop(0, "rgba(42,168,255,.6)");
-  fill.addColorStop(1, "rgba(42,168,255,.04)");
+  fill.addColorStop(0, "rgba(60,200,255,.6)");
+  fill.addColorStop(1, "rgba(60,200,255,.04)");
   g.fillStyle = fill;
   g.fill();
   g.strokeStyle = "#4fbcff";
@@ -440,12 +473,26 @@ function renderTelemetry(t) {
   setText("uptime", `${two(t.uptime / 86400)}:${two((t.uptime / 3600) % 24)}:${two((t.uptime / 60) % 60)}:${two(t.uptime % 60)}`);
   setText("processes", t.processes);
 
-  setText("s-cpu", `${100 - t.cpu_total}%`);
-  setText("s-ram", `${100 - t.ram}%`);
-  setText("s-disk", `${100 - t.disk}%`);
-  setText("s-gpu", t.gpu ? `${t.gpu.load}%` : "N/D");
-  setText("s-temp", t.gpu ? `${t.gpu.temp}°C` : "N/D");
-  setText("suit-foot", health >= 80 ? "TUTTI I SISTEMI OPERATIVI" : "CARICO ELEVATO");
+  // Armatura: ogni zona corrisponde a una risorsa e diventa ambra o rossa quando è sotto sforzo.
+  const zones = [
+    ["head", "s-cpu", `${100 - t.cpu_total}%`, t.cpu_total, 75, 92],
+    ["chest", "s-reactor", `${Math.round(health)}%`, 100 - health, 20, 40],
+    ["torso", "s-ram", `${100 - t.ram}%`, t.ram, 85, 94],
+    ["arms", "s-gpu", t.gpu ? `${t.gpu.load}%` : "N/D", t.gpu?.load ?? 0, 85, 97],
+    ["hands", "s-temp", t.gpu ? `${t.gpu.temp}°C` : "N/D", t.gpu?.temp ?? 0, 78, 88],
+    ["legs", "s-disk", `${100 - t.disk}%`, t.disk, 90, 97],
+  ];
+  let worst = 0;
+  for (const [zone, id, text, value, warn, crit] of zones) {
+    const level = value >= crit ? 2 : value >= warn ? 1 : 0;
+    worst = Math.max(worst, level);
+    setText(id, text);
+    document.getElementById(id).className = ["", "warn", "crit"][level];
+    armor3d.setLevel(zone, level);
+    if (level) armorView.style.setProperty(`--c-${zone}`, level === 2 ? "var(--danger)" : "var(--warn)");
+    else armorView.style.removeProperty(`--c-${zone}`);
+  }
+  setText("suit-foot", ["TUTTI I SISTEMI OPERATIVI", "CARICO ELEVATO", "ATTENZIONE: SOVRACCARICO"][worst]);
 
   const w = t.weather;
   setText("env-place", w ? w.place.toUpperCase() : "");

@@ -150,6 +150,8 @@ azzera, schermo intero.
 main.py          avvio server + browser
 jarvis/          server, llm, tts, memoria, telemetria, impostazioni
 jarvis/agenda/   posta e calendario: fonti, account, frasi, riepilogo parlato
-web/             index.html, style.css, app.js, reactor.js, voice.js, wake.js
+web/             index.html, style.css, app.js, reactor.js (reattore ARC), blueprint.js (sfondo),
+                 armor3d.js + armor.bin (armatura 3D), voice.js, wake.js
+tools/           build_armor.py: converte un GLB con scheletro in web/armor.bin
 tests/           python -m unittest discover -s tests
 ```
