@@ -2,6 +2,7 @@
 
 Assistente vocale con interfaccia olografica in italiano: server locale in Python (aiohttp) e frontend web senza build.
 
+<img width="1919" height="1200" alt="Screenshot 2026-12-11 145236" src="https://github.com/user-attachments/assets/5a52aeca-a657-455c-bc4f-ab552999f978" />
 
 ## Prerequisiti di sistema
 
