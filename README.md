@@ -1,29 +1,53 @@
 # J.A.R.V.I.S. HUD
 
-Assistente vocale con interfaccia olografica: server locale in Python (aiohttp) e frontend web senza build.
+Assistente vocale con interfaccia olografica in italiano: server locale in Python (aiohttp) e frontend web senza build.
+
+
+## Prerequisiti di sistema
+
+- **Windows:** Windows 10/11 a 64 bit.
+- **macOS:** versione 13 o successiva.
+- **Linux:** 64 bit (x86_64 o ARM64; Raspberry Pi OS a 64 bit), con `apt` (Debian/Ubuntu), `dnf` (Fedora) o `pacman` (Arch) per l'installazione automatica. Altre distribuzioni richiedono Python e `venv` già installati.
+- Internet per installare le dipendenze e scaricare i modelli. Ollama e Gemma 4 E4B sono facoltativi e richiedono fino a circa 9,5 GB.
+
+## Installazione
+
+L'installer rileva la versione del sistema operativo, installa Python 3.10–3.13 quando possibile, crea `.jarvis_venv` e verifica le dipendenze.
+Avvialo dalla cartella del progetto:
+
+- **Windows:** doppio clic su `jarvis_install_win.bat` (oppure `install_windows.ps1` da PowerShell).
+- **macOS / Linux:** `bash jarvis_install_macos_linux.sh`.
+
+Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 545 MB) e, separatamente, Ollama con Gemma (6,6–9,5 GB).
+I modelli locali sono utilizzati come ripiego nel caso in cui quelli in-cloud dovessero fallire, si consiglia l'installazione.
+Le voci Piper Paola e Serena sono già incluse. Se rimandi Supertonic e Whisper, JARVIS li scarica al primo avvio.
 
 ## Avvio
 
-Doppio clic su `start_jarvis.bat`, oppure:
+Avvia JARVIS con lo script del tuo sistema:
 
+- **Windows:**
+```powershell
+start_jarvis.bat
+```
+- **macOS / Linux:**
+```bash
+bash start_jarvis.sh
+```
+
+In alternativa, puoi avviarlo direttamente con Python:
+
+- **Windows:**
 ```powershell
 .\.jarvis_venv\Scripts\python.exe main.py
+```
+- **macOS / Linux:**
+```bash
+./.jarvis_venv/bin/python main.py
 ```
 
 Si apre `http://127.0.0.1:8765` in una finestra di Chrome o Edge. Opzioni: `--no-browser`, `--port N`.
 Chiudendo la finestra il server si ferma dopo circa 20 secondi (non con `--no-browser`).
-
-Prima installazione:
-
-```powershell
-py -3.12 -m venv .jarvis_venv
-```
-
-```powershell
-.\.jarvis_venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-Al primo avvio Supertonic scarica il modello (circa 400 MB) in `%USERPROFILE%\.cache\supertonic3`.
 
 ## Voce
 
@@ -50,6 +74,7 @@ alto a sinistra mostra il motore in uso. Il ritorno a Cartesia avviene così:
 Errori di rete o del server Cartesia fanno ripiegare su Supertonic per 30 secondi, poi si riprova da sole.
 Una chiave rifiutata (401/403) sospende Cartesia finché non la cambi o premi «Riattiva».
 
+
 ## Wake-word
 
 È attiva di default (si può spegnere da Impostazioni). Le frasi sono libere, separate da virgola; il valore iniziale è
@@ -57,9 +82,10 @@ Una chiave rifiutata (401/403) sospende Cartesia finché non la cambi o premi «
 Dopo l'attivazione, a ogni risposta si torna in ascolto senza ripetere la frase; dopo qualche secondo
 di silenzio (o con `Esc`) si torna ad aspettare la wake-word.
 
-Il riconoscimento è locale (faster-whisper `base`, circa 145 MB scaricati al primo uso): il browser invia al
+Il riconoscimento è locale (faster-whisper `base`, circa 145 MB scaricati al primo avvio di JARVIS): il browser invia al
 server solo gli spezzoni in cui sente parlare. La wake-word è sospesa mentre l'assistente parla.
 La finestra deve restare aperta; dopo l'avvio può servire un clic perché il browser abiliti l'audio.
+
 
 ## Modello IA
 
@@ -83,6 +109,7 @@ Il modello locale è l'ultimo ripiego e viene sempre provato.
 
 Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ_API_KEY`, `GEMINI_API_KEY`,
 `CARTESIA_API_KEY`.
+
 
 ## Posta e calendario
 
