@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
@@ -12,18 +12,34 @@ function Test-Python([string]$Path, [string[]]$Prefix = @()) {
 
 $Python = $null
 $PythonPrefix = @()
+# Cerca tra tutte le versioni installate (3.10-3.13), in ordine di preferenza, prima di installarne una nuova.
+$Wanted = @("3.12", "3.13", "3.11", "3.10")
 $PyLauncher = Get-Command py -ErrorAction SilentlyContinue
-if ($PyLauncher -and (Test-Python $PyLauncher.Source @("-3.12"))) {
-    $Python = $PyLauncher.Source
-    $PythonPrefix = @("-3.12")
-} elseif ($PyLauncher -and (Test-Python $PyLauncher.Source @("-3.13"))) {
-    $Python = $PyLauncher.Source
-    $PythonPrefix = @("-3.13")
-} else {
-    foreach ($Name in @("python3.12", "python3.13", "python3.11", "python3.10", "python3", "python")) {
-        $Command = Get-Command $Name -ErrorAction SilentlyContinue
-        if ($Command -and (Test-Python $Command.Source)) { $Python = $Command.Source; break }
+if ($PyLauncher) {
+    foreach ($Version in $Wanted) {
+        if (Test-Python $PyLauncher.Source @("-$Version")) {
+            $Python = $PyLauncher.Source
+            $PythonPrefix = @("-$Version")
+            break
+        }
     }
+}
+if (-not $Python) {
+    $Candidates = @()
+    foreach ($Version in $Wanted) {
+        $Tag = $Version.Replace(".", "")
+        $Candidates += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python$Tag\python.exe")
+        $Candidates += (Join-Path $env:ProgramFiles "Python$Tag\python.exe")
+        $Command = Get-Command "python$Version" -ErrorAction SilentlyContinue
+        if ($Command) { $Candidates += $Command.Source }
+    }
+    foreach ($Name in @("python3", "python")) {
+        # Get-Command -All trova anche le copie dietro la prima nel PATH, escluso il falso python del Microsoft Store.
+        foreach ($Command in @(Get-Command $Name -All -ErrorAction SilentlyContinue)) {
+            if ($Command.Source -and $Command.Source -notlike "*\WindowsApps\*") { $Candidates += $Command.Source }
+        }
+    }
+    $Python = $Candidates | Where-Object { Test-Python $_ } | Select-Object -First 1
 }
 
 if (-not $Python) {
@@ -51,7 +67,7 @@ $VenvPython = Join-Path $Root ".jarvis_venv\Scripts\python.exe"
 $VenvRoot = Join-Path $Root ".jarvis_venv"
 if (Test-Path $VenvPython) {
     if (-not (Test-Python $VenvPython)) {
-        throw "L'ambiente .jarvis_venv esistente non è valido o usa una versione Python fuori dal supporto (3.10–3.13). Rimuovi solo la cartella .jarvis_venv e rilancia l'installer."
+        throw "L'ambiente .jarvis_venv esistente non è valido o usa una versione Python fuori dal supporto (3.10-3.13). Rimuovi solo la cartella .jarvis_venv e rilancia l'installer."
     }
 } else {
     if (Test-Path $VenvRoot) { throw "Esiste .jarvis_venv ma non è un ambiente Windows valido. Rimuovi solo la cartella .jarvis_venv e rilancia l'installer." }
