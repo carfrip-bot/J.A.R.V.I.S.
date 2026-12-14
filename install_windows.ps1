@@ -102,8 +102,26 @@ if ($SpeechModels -match "^(s|si|sì|y|yes)$") {
     if ($LASTEXITCODE -ne 0) { throw "Download Supertonic/Whisper non riuscito." }
 }
 
-$LocalLlm = Read-Host "Vuoi anche installare Ollama e scaricare Gemma 4 E4B? Servono circa 6,6-9,5 GB aggiuntivi, oltre all'installer Ollama (connessione veloce consigliata)"
-if ($LocalLlm -match "^(s|si|sì|y|yes)$") {
+Write-Host ""
+Write-Host "Chi deve capire le richieste su calendario e posta?"
+Write-Host "  1) Modello offline (Ollama + Gemma 4 E4B): calendario e mail non vengono inviati a modelli in cloud."
+Write-Host "     Fa anche da ripiego per la chat se il cloud non risponde. Download di circa 6,6-9,5 GB oltre a Ollama;"
+Write-Host "     consigliata una GPU o un PC recente."
+Write-Host "  2) Modelli in cloud (Groq o Gemini): più efficienti, adatti anche a PC poco potenti, nessun download."
+Write-Host "     Serve la chiave API, da inserire in Impostazioni."
+Write-Host "     ATTENZIONE: le tue domande, gli impegni e il testo delle mail lette vengono inviati ai server del"
+Write-Host "     fornitore, che può conservarli o usarli secondo le proprie condizioni." -ForegroundColor Yellow
+Write-Host "  In entrambi i casi, con la voce Cartesia il testo letto ad alta voce passa dai suoi server."
+$AiChoice = ""
+for ($i = 0; $i -lt 5 -and $AiChoice -notin @("1", "2"); $i++) { $AiChoice = "$(Read-Host 'Scelta (1 o 2)')".Trim() }
+if ($AiChoice -in @("1", "2")) {
+    $AiMode = if ($AiChoice -eq "1") { "local" } else { "cloud" }
+    & $VenvPython (Join-Path $Root "tools\set_agenda_ai.py") $AiMode
+    if ($LASTEXITCODE -ne 0) { throw "Salvataggio della scelta non riuscito." }
+} else {
+    Write-Warning "Nessuna scelta: resta il modello offline (senza scaricarlo ora). Puoi cambiare da Impostazioni."
+}
+if ($AiChoice -eq "1") {
     $ModelPath = if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $env:USERPROFILE ".ollama\models" }
     $FreeBytes = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($ModelPath)).AvailableFreeSpace
     if ($FreeBytes -lt 12GB) { Write-Warning ("Sul disco dei modelli Ollama restano {0:N1} GB. Gemma può occuparne fino a circa 9,5 GB, oltre ai file temporanei." -f ($FreeBytes / 1GB)) }

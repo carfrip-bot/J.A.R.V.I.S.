@@ -19,8 +19,15 @@ Avvialo dalla cartella del progetto:
 - **Windows:** doppio clic su `jarvis_install_win.bat` (oppure `install_windows.ps1` da PowerShell).
 - **macOS / Linux:** `bash jarvis_install_macos_linux.sh`.
 
-Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 545 MB) e, separatamente, Ollama con Gemma (6,6–9,5 GB).
-I modelli locali sono utilizzati come ripiego nel caso in cui quelli in-cloud dovessero fallire, si consiglia l'installazione.
+Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 545 MB). Poi l'installer chiede chi deve capire le richieste su
+[calendario e posta](#posta-e-calendario):
+
+1. **Modello offline** (Ollama con Gemma 4 E4B, 6,6–9,5 GB): i dati non vanno a modelli cloud. Fa anche da ripiego per la
+   chat se quelli cloud non rispondono. Consigliata una GPU o un PC recente.
+2. **Modelli cloud** (Groq o Gemini): nessun download, adatti anche a PC poco potenti. Le domande, gli impegni e il testo
+   delle mail lette vengono inviati al fornitore.
+
+La scelta si cambia quando vuoi da Impostazioni → Posta e calendario.
 Le voci Piper Paola e Serena sono già incluse. Se rimandi Supertonic e Whisper, JARVIS li scarica al primo avvio.
 
 ## Avvio
@@ -114,11 +121,26 @@ Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ
 
 ## Posta e calendario
 
-Chiedi «controlla la mia giornata», «che impegni ho», «che devo fare domani», «che impegni ho venerdì / questa settimana /
-la prossima settimana», «qual è il mio prossimo impegno», «controlla le mail importanti». JARVIS riconosce queste frasi in
-locale e risponde da solo, senza passare dal modello: è più veloce, funziona anche senza cloud e il contenuto non va ai
-servizi AI. Frasi generiche come «che devo fare per una carbonara» restano al modello: le richieste ambigue contano solo
-con un giorno («che devo fare domani»). Si disattiva da Impostazioni.
+Chiedi a parole tue: «giovedì pomeriggio ce la faccio ad andare in palestra?», «cosa voleva Marco?», «e venerdì invece?».
+Un modello decide se leggere calendario o posta, JARVIS legge e il modello risponde a parole sue. Fasce libere e distanza
+delle date le calcola il codice. Le altre frasi proseguono verso il modello scelto per la chat. Si disattiva da Impostazioni.
+
+Chi capisce queste richieste lo scegli tu (all'installazione o in Impostazioni), indipendentemente dal modello della chat:
+
+| | Modello offline (predefinito) | Modelli cloud |
+|---|---|---|
+| Cosa serve | Ollama e `ollama pull gemma4:e4b` (circa 6,6 GB) | una chiave API Groq o Gemini |
+| PC | consigliata una GPU: la risposta inizia in meno di un secondo | va bene anche poco potente |
+| Cosa esce dal PC | nulla verso i modelli | domande, conversazione recente, impegni e testo delle mail lette vanno al fornitore |
+
+- Con i **modelli cloud** si parte dal fornitore scelto per la chat (Gemini, altrimenti Groq) e si ripiega sull'altro. Il
+  fornitore può conservare o usare i dati secondo le proprie condizioni. Ogni frase costa una richiesta in più sulla quota.
+- In **entrambi i casi** domanda e risposta non finiscono nella memoria persistente, e il modello della chat nei turni
+  successivi vede solo una nota. Le risposte sono lette con la voce scelta: **con Cartesia il testo passa dai suoi server**;
+  per tenerlo sul PC scegli Supertonic o Piper.
+- Se il modello scelto non risponde restano solo le frasi più comuni («che impegni ho oggi», «che devo fare domani», «qual è
+  il mio prossimo impegno», «controlla le mail importanti»), riconosciute senza modello.
+- Un modello può sbagliare, soprattutto quelli piccoli. Per le cose che contano controlla il calendario o la mail.
 
 Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). È tutto in **sola lettura**: JARVIS
 non scrive, non cancella e non segna le mail come lette.
@@ -146,8 +168,9 @@ non scrive, non cancella e non segna le mail come lette.
 - **Mail importanti**: sono quelle non lette degli ultimi giorni (`mail_days`, 7 di base) con la stella, priorità alta, di un
   mittente VIP (Impostazioni: indirizzi, domini o nomi), oppure risposte indirizzate a te. Newsletter, notifiche
   automatiche e indirizzi `no-reply` non contano mai. Sono regole semplici, non un giudizio sul contenuto.
-- Il riepilogo letto a voce non viene mandato ai modelli cloud nei turni successivi: nella conversazione resta solo una nota.
-  Per chiedere altro sullo stesso argomento ripeti la richiesta («che impegni ho domani»).
+- **Testo delle mail**: si legge solo se chiedi di una persona, di un argomento o del contenuto, al massimo tre messaggi per
+  volta, senza segnarli come letti. Si vedono solo le mail **non lette**. Il testo di una mail è trattato come dato: il modello
+  che lo legge per rispondere non ha strumenti e non può eseguire nulla di ciò che vi è scritto.
 - Il fuso orario è quello del computer; per cambiarlo imposta `timezone` (es. `Europe/Rome`) in `jarvis_settings.json`.
 
 ## Comandi
@@ -162,6 +185,7 @@ azzera, schermo intero.
 - La wake-word è riconosciuta sul PC e l'audio non viene salvato.
 - Il riconoscimento dei comandi è quello del browser: l'audio del microfono va ai server di Google (Chrome) o Microsoft (Edge).
 - Con Groq il testo e la memoria vanno a Groq, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama); con Cartesia il testo da leggere va a Cartesia.
+- Calendario e posta vanno a Groq o Google solo se scegli i modelli cloud per le [richieste su agenda e posta](#posta-e-calendario).
 - Il meteo è attivo solo se imposti una città (inviata a Open-Meteo).
 - Le chiavi API in `jarvis_settings.json` sono cifrate con AES-256-GCM (`enc:v1:...`). La chiave maestra da 256 bit
   si crea al primo salvataggio in `%LOCALAPPDATA%\JARVIS\master.key` (Linux/macOS: `~/.config/jarvis/master.key`),
@@ -177,7 +201,7 @@ azzera, schermo intero.
 ```
 main.py          avvio server + browser
 jarvis/          server, llm, tts, memoria, telemetria, impostazioni
-jarvis/agenda/   posta e calendario: fonti, account, frasi, riepilogo parlato
+jarvis/agenda/   posta e calendario: fonti, account, modello locale (agent.py), frasi di ripiego
 web/             index.html, style.css, app.js, reactor.js (reattore ARC), blueprint.js (sfondo),
                  armor3d.js + armor.bin (armatura 3D), voice.js, wake.js
 tools/           build_armor.py: converte un GLB con scheletro in web/armor.bin

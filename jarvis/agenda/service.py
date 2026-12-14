@@ -38,6 +38,9 @@ class AgendaService:
                 pass
         return datetime.now().astimezone().tzinfo
 
+    def now(self) -> datetime:
+        return self.clock(self.tz())
+
     def _build(self, account: dict):
         tz = self.tz()
         signature = tuple(sorted((k, str(v)) for k, v in account.items())) + (str(tz),)
@@ -103,7 +106,7 @@ class AgendaService:
 
     async def mail(self, now: datetime):
         since, vips = now - timedelta(days=self.settings["mail_days"]), tuple(vip_list(self.settings["mail_vip"]))
-        items, unread, errors = [], 0, []
+        items, recent, unread, errors = [], [], 0, []
         sources = self.sources("mail")
         results = await self._gather(sources, lambda s: self._cached(("mail", id(s), since.date(), vips), lambda: s.mail(since, vips)))
         for source, summary, error in results:
@@ -111,9 +114,11 @@ class AgendaService:
                 errors.append((source.label, error))
             else:
                 items += summary.items
+                recent += summary.recent
                 unread += summary.unread
         items.sort(key=lambda m: m.received, reverse=True)
-        return MailSummary(items, unread), errors, len(sources)
+        recent.sort(key=lambda m: m.received, reverse=True)
+        return MailSummary(items, unread, recent), errors, len(sources)
 
     # ------------------------------------------------------------------ risposta
     async def _lines(self, intent) -> list[str]:

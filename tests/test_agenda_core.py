@@ -106,7 +106,7 @@ class IntentTests(unittest.TestCase):
             self.assertIsNone(detect(phrase, WEDNESDAY), phrase)
 
     def test_long_text_is_never_an_agenda_request(self):
-        self.assertIsNone(detect("ti incollo un testo in cui si parla degli impegni " + "parola " * 20, WEDNESDAY))
+        self.assertIsNone(detect("ti incollo un testo in cui si parla degli impegni " + "parola " * 40, WEDNESDAY))
 
     def test_same_weekday_means_next_week(self):
         self.assertEqual(detect("che impegni ho mercoledì", WEDNESDAY).start, date(2026, 12, 16))

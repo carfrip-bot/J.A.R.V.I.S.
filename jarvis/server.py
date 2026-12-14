@@ -10,6 +10,7 @@ from aiohttp.web_runner import GracefulExit
 
 from . import __version__
 from .agenda.accounts import AccountError, AccountStore
+from .agenda.agent import AgendaAgent
 from .agenda.models import SourceError
 from .agenda.service import AgendaService
 from .config import GEMINI_MODELS, GROQ_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
@@ -22,8 +23,10 @@ from .tts import TTSService
 from .wake import MAX_BYTES, WakeDetector, parse_phrases
 
 STATE = web.AppKey("state", object)
-# Al posto di un riepilogo di agenda o posta: nei turni seguenti il modello cloud non deve vederne il contenuto.
-PRIVATE_NOTE = "(Ho letto all'utente un riepilogo di agenda o posta: il contenuto resta sul computer e non viene inviato ai modelli.)"
+# Al posto di domande e risposte su agenda e posta: nei turni seguenti il modello della chat non ne vede il contenuto.
+# Il testo vero resta nella cronologia sotto «private», per chi gestisce l'agenda e per il registro a schermo.
+PRIVATE_QUESTION = "(Domanda dell'utente sulla sua agenda o posta.)"
+PRIVATE_NOTE = "(Ho risposto su agenda o posta: il contenuto non è riportato nella conversazione.)"
 WINDOW_CLOSED_AFTER = 20  # secondi senza finestre collegate (un ricarico si ricollega in pochi secondi)
 CSP = (
     "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -39,6 +42,7 @@ class State:
         self.llm = LLMRouter(self.settings, on_change=self.llm_changed)
         self.accounts = AccountStore()
         self.agenda = AgendaService(self.accounts, self.settings)
+        self.agent = AgendaAgent(self.agenda, self.settings, cloud_chat=self.llm.cloud_messages)
         self.ms_flows: dict[str, asyncio.Task] = {}
         self.telemetry = Telemetry(self.settings)
         self.history: list[dict] = []
@@ -144,22 +148,27 @@ async def speak(state: State, ws, turn: int, queue: asyncio.Queue, started: floa
 async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     started = time.perf_counter()
     queue: asyncio.Queue = asyncio.Queue()
-    speaker = asyncio.create_task(speak(state, ws, turn, queue, started)) if voice else None
+    speaker = None
     chunker = SentenceChunker()
     reply, private = "", False
     try:
-        state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
         state.history.append({"role": "user", "content": prompt})
-        await send(ws, state.info())
-        system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT)
 
         def notify(message: str):
             state.spawn(send(ws, {"type": "notice", "message": message}))
 
         try:
-            # Agenda e posta si rispondono da sole, senza modello: più veloce, e il contenuto non va ai servizi cloud.
-            agenda = state.agenda.answer(prompt) if state.settings["agenda_enabled"] else None
+            # Agenda e posta hanno un percorso a parte: modello locale o cloud secondo la scelta dell'utente.
+            agenda = await state.agent.reply(prompt, state.history[:-1], notify) if state.settings["agenda_enabled"] else None
             private = agenda is not None
+            if private:
+                state.history[-1] = {"role": "user", "content": PRIVATE_QUESTION, "private": prompt}
+            else:
+                state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
+            await send(ws, state.info())
+            system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT)
+            if voice:
+                speaker = asyncio.create_task(speak(state, ws, turn, queue, started))
             async for delta in agenda or state.llm.stream(state.history, system_prompt, notify):
                 if not reply:
                     elapsed = round((time.perf_counter() - started) * 1000)
@@ -184,7 +193,8 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
         if speaker and not speaker.done():
             speaker.cancel()
         if reply:
-            state.history.append({"role": "assistant", "content": PRIVATE_NOTE if private else reply})
+            entry = {"role": "assistant", "content": PRIVATE_NOTE, "private": reply} if private else {"role": "assistant", "content": reply}
+            state.history.append(entry)
         elif state.history and state.history[-1]["role"] == "user":
             state.history.pop()
 
@@ -206,7 +216,8 @@ async def websocket(request: web.Request):
     await ws.prepare(request)
     state.clients.add(ws)
     await send(ws, state.info())
-    await send(ws, {"type": "history", "messages": state.history})
+    shown = [{"role": m["role"], "content": m.get("private", m["content"])} for m in state.history]
+    await send(ws, {"type": "history", "messages": shown})
     try:
         async for message in ws:
             if message.type == WSMsgType.BINARY:  # spezzone di parlato per la wake-word
@@ -429,7 +440,10 @@ async def background(app: web.Application):
                 asyncio.get_running_loop().call_soon(stop_server)
                 return
 
-    tasks = [asyncio.create_task(c) for c in (warmup(), telemetry_loop(), state.load_wake(), watch_window(), state.tts.monitor())]
+    jobs = [warmup(), telemetry_loop(), state.load_wake(), watch_window(), state.tts.monitor()]
+    if state.settings["agenda_enabled"]:
+        jobs.append(state.agent.warmup())
+    tasks = [asyncio.create_task(c) for c in jobs]
     yield
     await state.cancel_turn()
     for task in tasks:

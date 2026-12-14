@@ -375,8 +375,15 @@
       <div class="wide accounts">
         <h3>POSTA E CALENDARIO</h3>
         <label class="check"><input type="checkbox" name="agenda_enabled">
-          <span>Rispondi a «controlla la mia giornata», «che impegni ho», «controlla le mail importanti» · in sola lettura, senza passare dal modello</span>
+          <span>Chiedi di agenda e posta a parole tue («domani sono libero?», «cosa voleva Marco?») · in sola lettura</span>
         </label>
+        <label>Chi capisce le richieste su agenda e posta
+          <select name="agenda_ai">
+            <option value="local">Modello locale (Ollama): i dati non vanno a modelli cloud</option>
+            <option value="cloud">Modelli cloud (Groq/Gemini): adatti a PC modesti, i dati vengono condivisi</option>
+          </select>
+        </label>
+        <p class="tiny">Con i modelli cloud le tue domande, gli impegni e il testo delle mail lette vengono inviati al fornitore. Con la voce Cartesia le risposte passano dai suoi server anche in locale.</p>
         <ul id="account-list"></ul>
         <p class="tiny" id="account-status"></p>
         <button type="button" id="account-add">Aggiungi account…</button>

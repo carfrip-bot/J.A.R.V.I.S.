@@ -1,6 +1,6 @@
 """Tipi condivisi da tutte le fonti di posta e calendario."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 
@@ -26,9 +26,12 @@ class MailItem:
     important: bool
     score: int = 0
     source: str = ""
+    ref: str = ""  # identificativo nella casella (UID IMAP, id Graph): serve a leggerne il testo
+    origin: object = field(default=None, compare=False, repr=False)  # la fonte che sa leggerlo
 
 
 @dataclass(frozen=True)
 class MailSummary:
     items: list  # mail importanti non lette, dalla più recente
     unread: int  # tutte le non lette recenti, esclusi newsletter e notifiche automatiche
+    recent: list = field(default_factory=list)  # quelle stesse mail, per cercare per mittente o argomento

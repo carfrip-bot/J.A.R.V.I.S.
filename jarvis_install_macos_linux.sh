@@ -152,8 +152,29 @@ if [[ "$answer" =~ ^([sS]|[sS][iI]|[yY]|[yY][eE][sS])$ ]]; then
   "$VENV/bin/python" "$ROOT/tools/download_speech_models.py"
 fi
 
-read -r -p "Vuoi installare anche il runtime locale Ollama e il modello AI Gemma 4 E4B? Permettono di ripiegare su un modello sempre funzionante nel caso in cui quelli in cloud dovessero risultare offline. Servono circa 6,6-9,5 GB aggiuntivi, oltre all'installer Ollama (connessione veloce consigliata) (S/N) " answer
-if [[ "$answer" =~ ^([sS]|[sS][iI]|[yY]|[yY][eE][sS])$ ]]; then
+cat <<'TESTO'
+
+Chi deve capire le richieste su calendario e posta?
+  1) Modello offline (Ollama + Gemma 4 E4B): calendario e mail non vengono inviati a modelli in cloud.
+     Fa anche da ripiego per la chat se il cloud non risponde. Download di circa 6,6-9,5 GB oltre a Ollama;
+     consigliata una GPU o un PC recente.
+  2) Modelli in cloud (Groq o Gemini): più efficienti, adatti anche a PC poco potenti, nessun download.
+     Serve la chiave API, da inserire in Impostazioni.
+     ATTENZIONE: le tue domande, gli impegni e il testo delle mail lette vengono inviati ai server del
+     fornitore, che può conservarli o usarli secondo le proprie condizioni.
+  In entrambi i casi, con la voce Cartesia il testo letto ad alta voce passa dai suoi server.
+TESTO
+ai_choice=""
+for _ in {1..5}; do
+  read -r -p "Scelta (1 o 2): " ai_choice || break
+  [[ "$ai_choice" == [12] ]] && break
+done
+case "$ai_choice" in
+  1) "$VENV/bin/python" "$ROOT/tools/set_agenda_ai.py" local ;;
+  2) "$VENV/bin/python" "$ROOT/tools/set_agenda_ai.py" cloud ;;
+  *) echo "Nessuna scelta: resta il modello offline (senza scaricarlo ora). Puoi cambiare da Impostazioni." ;;
+esac
+if [[ "$ai_choice" == 1 ]]; then
   if ! command -v curl >/dev/null 2>&1; then
     echo "Per installare Ollama serve curl, ma non è disponibile. Installa curl e rilancia l'installer."
     exit 1

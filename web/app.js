@@ -594,7 +594,7 @@ async function openSettings() {
   }
   const s = remote.settings;
   form.reset();
-  for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases"]) form[name].value = s[name];
+  for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases", "agenda_ai"]) form[name].value = s[name];
   form.wake_enabled.checked = s.wake_enabled;
   form.agenda_enabled.checked = s.agenda_enabled;
   form.mail_vip.value = s.mail_vip;
@@ -621,6 +621,7 @@ async function saveSettings() {
     wake_enabled: form.wake_enabled.checked,
     wake_phrases: form.wake_phrases.value,
     agenda_enabled: form.agenda_enabled.checked,
+    agenda_ai: form.agenda_ai.value,
     mail_vip: form.mail_vip.value,
   };
   for (const name of VOICE_ENGINES) {

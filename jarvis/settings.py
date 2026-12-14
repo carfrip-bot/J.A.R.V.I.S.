@@ -23,6 +23,7 @@ DEFAULTS = {
     "wake_enabled": True,
     "wake_phrases": "ciao jarvis, svegliati jarvis",
     "agenda_enabled": True,  # «che impegni ho», «controlla le mail importanti»: risposte dagli account collegati
+    "agenda_ai": "local",  # chi capisce le richieste su agenda e posta: "local" (Ollama) o "cloud" (Groq/Gemini)
     "mail_vip": "",  # mittenti sempre importanti: indirizzi, domini o nomi separati da virgola
     "mail_days": 7,  # le mail non lette più vecchie non si contano
     "timezone": "",  # vuoto = fuso del computer
@@ -41,6 +42,7 @@ CHOICES = {
     "provider": {"groq", "gemini", "ollama"},
     "tts_engine": {"auto", "supertonic", "piper", "cartesia"},
     "quality": {5, 8, 12},
+    "agenda_ai": {"local", "cloud"},
 }
 
 

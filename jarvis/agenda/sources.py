@@ -7,6 +7,7 @@ microsoft  posta e calendario Outlook/Microsoft 365 tramite Microsoft Graph (Mic
 """
 
 import asyncio
+import contextlib
 import email
 import imaplib
 import re
@@ -14,16 +15,19 @@ import socket
 import ssl
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from email.policy import default as email_policy
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from urllib.parse import quote, urlencode, urljoin
 
 from .ical import parse_events
+from .mailtext import message_text, tidy
 from .models import Event, MailItem, MailSummary, SourceError
 
 MIN_IMPORTANT_SCORE = 2
 MAX_MESSAGES = 60
+BODY_BYTES = 256 * 1024  # il testo sta all'inizio: gli allegati non vengono scaricati per intero
 BULK_SENDER = re.compile(r"(^|[._-])(no-?reply|do-?not-?reply|donotreply|newsletter|notifications?|mailer-daemon|bounce|alerts?|marketing|promo\w*)($|[._-])", re.I)
 MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MICROSOFT_MAIL_HOSTS = ("outlook.com", "office365.com", "hotmail.com", "live.com", "outlook.it", "hotmail.it")
@@ -44,7 +48,7 @@ def score_mail(*, name: str, address: str, flagged=False, high=False, bulk=False
 def _summary(found: list[MailItem], since: datetime) -> MailSummary:
     recent = [m for m in found if m.received >= since and m.score > -5]
     important = sorted((m for m in recent if m.important), key=lambda m: m.received, reverse=True)
-    return MailSummary(important, len(recent))
+    return MailSummary(important, len(recent), sorted(recent, key=lambda m: m.received, reverse=True))
 
 
 # ----------------------------------------------------------------------------------------------- IMAP
@@ -82,7 +86,11 @@ def mail_from_headers(meta: bytes, raw: bytes, me: str, vips, source: str) -> Ma
     except (TypeError, ValueError):
         received = datetime.now(timezone.utc)
     subject = " ".join(str(headers.get("Subject", "")).split()) or "(senza oggetto)"
-    return MailItem(name or address or "mittente sconosciuto", subject, received, score >= MIN_IMPORTANT_SCORE, score, source)
+    uid = re.search(rb"UID (\d+)", meta)
+    return MailItem(
+        name or address or "mittente sconosciuto", subject, received, score >= MIN_IMPORTANT_SCORE, score, source,
+        uid.group(1).decode() if uid else "",
+    )
 
 
 class IMAPSource:
@@ -91,7 +99,9 @@ class IMAPSource:
     def __init__(self, label: str, host: str, port: int, username: str, password: str, ssl_on: bool = True):
         self.label, self.host, self.port, self.username, self.password, self.ssl_on = label, host, port, username, password, ssl_on
 
-    def _fetch(self, since: datetime, vips) -> MailSummary:
+    @contextlib.contextmanager
+    def _inbox(self):
+        """La posta in arrivo aperta in sola lettura, con gli errori tradotti per l'utente."""
         if self.host.lower().endswith(MICROSOFT_MAIL_HOSTS):
             raise SourceError("Microsoft non accetta più la password per IMAP: collega l'account scegliendo «Microsoft».")
         client = None
@@ -113,19 +123,7 @@ class IMAPSource:
                 ) from None
             if client.select("INBOX", readonly=True)[0] != "OK":  # sola lettura: le mail restano «non lette»
                 raise SourceError("Non riesco ad aprire la posta in arrivo.")
-            day = f"{since.day:02d}-{MONTHS_EN[since.month - 1]}-{since.year}"
-            uids = (client.uid("SEARCH", None, "UNSEEN", "SINCE", day)[1][0] or b"").split()[-MAX_MESSAGES:]
-            if not uids:
-                return MailSummary([], 0)
-            reply = client.uid("FETCH", b",".join(uids).decode(), f"(FLAGS BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")[1]
-            me = self.username.lower() if "@" in self.username else ""
-            found = []
-            for meta, raw in parse_fetch(reply):
-                try:
-                    found.append(mail_from_headers(meta, raw, me, vips, self.label))
-                except Exception:  # un'intestazione illeggibile non deve nascondere le altre
-                    continue
-            return _summary(found, since)
+            yield client
         except imaplib.IMAP4.error as exc:
             detail = " ".join(str(part) for part in exc.args).strip()
             if len(detail) > 240:
@@ -140,8 +138,32 @@ class IMAPSource:
                 except Exception:
                     pass
 
+    def _fetch(self, since: datetime, vips) -> MailSummary:
+        with self._inbox() as client:
+            day = f"{since.day:02d}-{MONTHS_EN[since.month - 1]}-{since.year}"
+            uids = (client.uid("SEARCH", None, "UNSEEN", "SINCE", day)[1][0] or b"").split()[-MAX_MESSAGES:]
+            if not uids:
+                return MailSummary([], 0)
+            reply = client.uid("FETCH", b",".join(uids).decode(), f"(FLAGS BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")[1]
+            me = self.username.lower() if "@" in self.username else ""
+            found = []
+            for meta, raw in parse_fetch(reply):
+                try:
+                    found.append(replace(mail_from_headers(meta, raw, me, vips, self.label), origin=self))
+                except Exception:  # un'intestazione illeggibile non deve nascondere le altre
+                    continue
+            return _summary(found, since)
+
+    def _body(self, uid: str) -> str:
+        with self._inbox() as client:
+            reply = client.uid("FETCH", uid, f"(BODY.PEEK[]<0.{BODY_BYTES}>)")[1]  # PEEK: resta «non letta»
+            return message_text(next((part[1] for part in reply or [] if isinstance(part, tuple)), b""))
+
     async def mail(self, since: datetime, vips) -> MailSummary:
         return await asyncio.to_thread(self._fetch, since, vips)
+
+    async def body(self, ref: str) -> str:
+        return await asyncio.to_thread(self._body, ref)
 
     async def check(self, tz) -> str:
         summary = await self.mail(datetime.now(tz) - timedelta(days=7), [])
@@ -361,10 +383,10 @@ class GraphSource:
     def __init__(self, http, label: str, auth: MicrosoftAuth, tz):
         self.http, self.label, self.auth, self.tz = http, label, auth, tz
 
-    async def _get(self, path: str, params: dict) -> dict:
+    async def _get(self, path: str, params: dict, prefer: str = 'outlook.timezone="UTC"') -> dict:
         token = await self.auth.token()
         url = f"{GRAPH}{path}?{urlencode(params, quote_via=quote, safe='$,/:')}"
-        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}", "Prefer": 'outlook.timezone="UTC"'})
+        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}", "Prefer": prefer})
         if response.status in (401, 403):
             raise SourceError("Microsoft ha rifiutato la richiesta: mancano i permessi (Mail.Read, Calendars.Read) o l'accesso è scaduto.")
         if response.status >= 400:
@@ -402,8 +424,15 @@ class GraphSource:
                 flagged=(item.get("flag") or {}).get("flagStatus") == "flagged",
                 focused=item.get("inferenceClassification") == "focused", reply=bool(_REPLY_PREFIX.match(subject)),
             )
-            found.append(MailItem(name or address or "mittente sconosciuto", " ".join(subject.split()), _graph_time(item["receivedDateTime"]), score >= MIN_IMPORTANT_SCORE, score, self.label))
+            found.append(MailItem(
+                name or address or "mittente sconosciuto", " ".join(subject.split()), _graph_time(item["receivedDateTime"]),
+                score >= MIN_IMPORTANT_SCORE, score, self.label, item.get("id") or "", self,
+            ))
         return _summary(found, since)
+
+    async def body(self, ref: str) -> str:
+        data = await self._get(f"/me/messages/{quote(ref, safe='')}", {"$select": "body"}, 'outlook.body-content-type="text"')
+        return tidy((data.get("body") or {}).get("content") or "")
 
     async def check(self, tz) -> str:
         now = datetime.now(tz)

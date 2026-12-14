@@ -29,14 +29,13 @@ def _window(messages: list[dict]) -> list[dict]:
     return recent
 
 
-async def _stream_ollama(model: str, messages: list[dict], system_prompt: str):
-    payload = {
-        "model": model,
-        "messages": [{"role": "system", "content": system_prompt}] + _window(messages),
-        "stream": True,
-        "think": False,
-        "keep_alive": "30m",
-    }
+async def ollama_messages(model: str, messages: list[dict], tools: list | None = None, temperature: float | None = None):
+    """Messaggi in streaming da Ollama, con le eventuali chiamate a strumenti. Chiudere il generatore ferma il modello."""
+    payload = {"model": model, "messages": messages, "stream": True, "think": False, "keep_alive": "30m"}
+    if tools:
+        payload["tools"] = tools
+    if temperature is not None:
+        payload["options"] = {"temperature": temperature}
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=120)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -49,14 +48,22 @@ async def _stream_ollama(model: str, messages: list[dict], system_prompt: str):
                     chunk = json.loads(line)
                     if error := chunk.get("error"):
                         raise LLMError(f"Ollama: {error}")
-                    if content := chunk.get("message", {}).get("content"):
-                        yield content
+                    if message := chunk.get("message"):
+                        yield message
                     if chunk.get("done"):
                         break
     except aiohttp.ClientError as exc:
         raise LLMError(
             f"Impossibile connettersi a Ollama. Avvialo e verifica che il modello '{model}' sia scaricato. ({exc})"
         ) from exc
+
+
+async def _stream_ollama(model: str, messages: list[dict], system_prompt: str):
+    history = [{"role": m["role"], "content": m["content"]} for m in _window(messages)]
+    async with contextlib.aclosing(ollama_messages(model, [{"role": "system", "content": system_prompt}] + history)) as stream:
+        async for message in stream:
+            if content := message.get("content"):
+                yield content
 
 
 # Dal più rapido al più compatibile: non tutti i modelli accettano il ragionamento minimo.
@@ -69,7 +76,8 @@ def _rejects_thinking(exc: Exception) -> bool:
     return getattr(exc, "code", None) == 400 and "thinking" in str(exc).lower()
 
 
-async def _stream_gemini(api_key: str, model: str, messages: list[dict], system_prompt: str, notify=None):
+async def _stream_gemini(api_key: str, model: str, messages: list[dict], system_prompt: str, notify=None, tools=None):
+    """Testo in streaming; con `tools` anche le chiamate agli strumenti, nel formato di Ollama."""
     if not api_key:
         raise LLMError("Chiave API Gemini mancante: inseriscila nelle impostazioni.")
     try:
@@ -91,6 +99,12 @@ async def _stream_gemini(api_key: str, model: str, messages: list[dict], system_
         options = {"system_instruction": system_prompt, "max_output_tokens": 512 if level == "MINIMAL" else 2048}
         if level:
             options["thinking_config"] = types.ThinkingConfig(thinking_level=level)
+        if tools:
+            declarations = [
+                types.FunctionDeclaration(name=f["name"], description=f["description"], parameters_json_schema=f["parameters"])
+                for f in (tool["function"] for tool in tools)
+            ]
+            options["tools"] = [types.Tool(function_declarations=declarations)]
         return types.GenerateContentConfig(**options)
 
     # Se il modello scelto è sovraccarico (o oltre quota) si provano i ripieghi, solo per questa risposta.
@@ -106,7 +120,11 @@ async def _stream_gemini(api_key: str, model: str, messages: list[dict], system_
                         model=current, contents=contents, config=config(THINKING_LEVELS[index])
                     )
                     async for chunk in stream:
-                        if text := getattr(chunk, "text", None):
+                        if tools and (calls := chunk.function_calls):
+                            replied = True
+                            for call in calls:
+                                yield {"function": {"name": call.name, "arguments": dict(call.args or {})}}
+                        elif text := getattr(chunk, "text", None):
                             replied = True
                             yield text
                     return
@@ -173,7 +191,8 @@ async def _sse_text(lines):
                 yield text
 
 
-async def _stream_groq(api_key: str, model: str, messages: list[dict], system_prompt: str):
+async def _stream_groq(api_key: str, model: str, messages: list[dict], system_prompt: str, tools=None):
+    """Testo in streaming; con `tools` (senza streaming) solo le chiamate agli strumenti."""
     if not api_key:
         raise LLMError("Chiave API Groq mancante: inseriscila nelle impostazioni.", 401)
     history = [{"role": m["role"], "content": m["content"]} for m in _window(messages) if m["content"]]
@@ -188,6 +207,8 @@ async def _stream_groq(api_key: str, model: str, messages: list[dict], system_pr
         }
         options = {} if model in _groq_without_reasoning else _reasoning_options(model)
         payload.update(options)
+        if tools:
+            payload.update(tools=tools, tool_choice="auto", temperature=0, stream=False)
         try:
             async with aiohttp.ClientSession(timeout=timeout, read_bufsize=2**20) as session:
                 async with session.post(f"{GROQ_BASE}/chat/completions", json=payload, headers=headers) as response:
@@ -197,6 +218,11 @@ async def _stream_groq(api_key: str, model: str, messages: list[dict], system_pr
                             _groq_without_reasoning.add(model)  # parametro non accettato: si riprova senza
                             continue
                         raise LLMError(f"Groq HTTP {response.status}: {detail}", response.status)
+                    if tools:
+                        choices = (await response.json()).get("choices") or [{}]
+                        for call in (choices[0].get("message") or {}).get("tool_calls") or []:
+                            yield {"function": call.get("function") or {}}
+                        return
                     async for text in _sse_text(response.content):
                         yield text
                     return
@@ -208,6 +234,7 @@ async def _stream_groq(api_key: str, model: str, messages: list[dict], system_pr
 CHAIN = ("groq", "gemini", "ollama")
 LABELS = {"groq": "Groq", "gemini": "Gemini", "ollama": "il modello locale"}
 FIRST_TEXT_TIMEOUT_S = {"groq": 20, "gemini": 25, "ollama": 120}
+TOOL_TIMEOUT_S = 12  # per fornitore: la scelta dello strumento è breve e precede ogni risposta
 COOLDOWN_BUSY_S = 60  # sovraccarico, rete, 5xx, 429
 COOLDOWN_ACCOUNT_S = 600  # chiave rifiutata, credito finito, permessi: finché non cambia qualcosa si riprova di rado
 
@@ -267,13 +294,52 @@ class LLMRouter:
             self._recovering.discard(provider)
             self._on_change(f"{LABELS[provider]} è di nuovo disponibile.")
 
+    # ---------------------------------------------------------------- agenda e posta in cloud
+    def _cloud_order(self) -> list[str]:
+        names = ("gemini", "groq") if self.settings["provider"] == "gemini" else ("groq", "gemini")
+        configured = [p for p in names if self.settings.secret(f"{p}_api_key")]
+        return [p for p in configured if not self._cooling(p)] or configured
+
+    async def cloud_messages(self, model: str, messages: list[dict], tools: list | None = None, temperature: float | None = None):
+        """Come ollama_messages, ma sui modelli cloud con una chiave. `model` si ignora: ognuno usa il suo."""
+        system_prompt, history = messages[0]["content"], messages[1:]
+        errors = []
+        for provider in self._cloud_order():
+            stream, started = self._open(provider, history, system_prompt, None, tools), False
+            try:
+                if tools:
+                    async def collect():
+                        return [call async for call in stream if isinstance(call, dict)]
+
+                    calls = await asyncio.wait_for(collect(), TOOL_TIMEOUT_S)
+                    yield {"content": "", "tool_calls": calls}
+                else:
+                    first = await self._first_text(stream, provider)
+                    started = True
+                    yield {"content": first}
+                    async for text in stream:
+                        yield {"content": text}
+            except Exception as exc:
+                if started:
+                    raise
+                with contextlib.suppress(Exception):
+                    await stream.aclose()
+                errors.append(f"{LABELS[provider]}: {str(exc) or type(exc).__name__}")
+                print(f"[llm] {errors[-1]}")
+                if getattr(exc, "status", None) != 400:  # una richiesta rifiutata non deve escludere il modello dalla chat
+                    self._failed(provider, exc)
+                continue
+            self._succeeded(provider)
+            return
+        raise LLMError(" | ".join(errors) or "Nessuna chiave API Groq o Gemini per la modalità cloud.")
+
     # ---------------------------------------------------------------- risposta
-    def _open(self, provider: str, messages: list[dict], system_prompt: str, notify):
+    def _open(self, provider: str, messages: list[dict], system_prompt: str, notify, tools=None):
         s = self.settings
         if provider == "groq":
-            return _stream_groq(s.secret("groq_api_key"), s["groq_model"], messages, system_prompt)
+            return _stream_groq(s.secret("groq_api_key"), s["groq_model"], messages, system_prompt, tools)
         if provider == "gemini":
-            return _stream_gemini(s.secret("gemini_api_key"), s["gemini_model"], messages, system_prompt, notify)
+            return _stream_gemini(s.secret("gemini_api_key"), s["gemini_model"], messages, system_prompt, notify, tools)
         return _stream_ollama(s["ollama_model"], messages, system_prompt)
 
     @staticmethod
