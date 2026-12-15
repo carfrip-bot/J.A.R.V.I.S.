@@ -379,6 +379,9 @@ const handlers = {
   notice(data) {
     toast(data.message);
     log("avviso", true);
+    if (/^Account (Google Calendar|Microsoft) /.test(data.message)) {
+      loadAccounts().then(() => accountStatus(data.message, data.message.includes("non riuscito"))).catch(() => {});
+    }
   },
 
   telemetry: renderTelemetry,
@@ -644,7 +647,7 @@ async function saveSettings() {
 }
 
 // ---------------- account di posta e calendario (salvati subito, non con «Salva»)
-const KIND_NAMES = { imap: "Posta IMAP", ics: "Calendario iCal", caldav: "Calendario CalDAV", microsoft: "Microsoft (posta e calendario)" };
+const KIND_NAMES = { imap: "Posta IMAP", ics: "Calendario iCal", caldav: "Calendario CalDAV", google: "Google Calendar OAuth", microsoft: "Microsoft (posta e calendario)" };
 const PRESETS = {
   imap: {
     gmail: { label: "Gmail", host: "imap.gmail.com", help: "Gmail: serve una «password per le app» (Account Google → Sicurezza → Verifica in due passaggi → Password per le app). La password normale non funziona." },
@@ -663,7 +666,8 @@ const KIND_HELP = {
   imap: "Sola lettura: JARVIS non scrive, non cancella e non segna le mail come lette. Outlook/Hotmail non accettano più la password: per loro scegli «Microsoft».",
   ics: "Google Calendar: impostazioni del calendario → «Indirizzo segreto in formato iCal». Outlook.com: Calendario → Condividi → Pubblica → link ICS (si aggiorna con ritardo). Chi ha l'indirizzo vede il calendario.",
   caldav: "Per Google usa invece l'indirizzo iCal: CalDAV con password non è più accettato.",
-  microsoft: "Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova (account in qualsiasi directory e personali; Autenticazione: «Consenti flussi per client pubblici» = Sì; Autorizzazioni API delegate: Mail.Read e Calendars.Read). Copia qui l'ID applicazione, salva e premi «Collega».",
+  google: "Seleziona il file JSON OAuth di tipo App desktop scaricato da Google Cloud. JARVIS conserva client secret e token cifrati; poi premi «Collega» e autorizza il tuo account nel browser.",
+  microsoft: "Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova (account in qualsiasi directory e personali; Autenticazione: «Consenti flussi per client pubblici» = Sì; Autorizzazioni API delegate: Mail.Read, Calendars.ReadWrite). Copia qui l'ID applicazione, salva e premi «Collega».",
 };
 const accountDialog = $("#account-dialog");
 const accountForm = $("#account-form");
@@ -693,10 +697,11 @@ function renderAccounts() {
   $("#account-list").replaceChildren(...accounts.map((account) => {
     const row = document.createElement("li");
     const name = Object.assign(document.createElement("span"), { className: "acc-name", textContent: account.label });
-    const needsLink = account.kind === "microsoft" && !account.has_refresh_token;
+    const needsLink = ["microsoft", "google"].includes(account.kind) && !account.has_refresh_token;
     const kind = Object.assign(document.createElement("small"), { textContent: KIND_NAMES[account.kind] + (needsLink ? " · da collegare" : "") });
     row.append(name, kind);
     if (account.kind === "microsoft") row.append(actionButton(needsLink ? "Collega" : "Ricollega", () => connectMicrosoft(account)));
+    if (account.kind === "google") row.append(actionButton(needsLink ? "Collega" : "Ricollega", () => connectGoogle(account)));
     row.append(
       actionButton("Prova", () => testAccount(account)),
       actionButton("Modifica", async () => openAccountDialog(account)),
@@ -734,6 +739,13 @@ async function connectMicrosoft(account) {
   accountStatus(box);
 }
 
+async function connectGoogle(account) {
+  accountStatus("Apro l'autorizzazione Google nel browser…");
+  const result = await accountCall(`/api/accounts/${account.id}/google/connect`, "POST");
+  if (!result.ok) return accountStatus(result.message, true);
+  accountStatus("Completa l'autorizzazione nella finestra del browser. Al termine JARVIS ti avviserà qui.");
+}
+
 function showAccountKind() {
   const kind = accountForm.kind.value;
   for (const field of accountForm.querySelectorAll("[data-kind]")) field.hidden = !field.dataset.kind.split(" ").includes(kind);
@@ -756,6 +768,7 @@ function openAccountDialog(account = null) {
   accountForm.dataset.id = account?.id || "";
   accountForm.kind.disabled = Boolean(account);  // il tipo di un account non cambia: se ne crea un altro
   accountForm.kind.value = account?.kind || "imap";
+  accountForm.google_client_json.value = "";
   showAccountKind();
   setText("account-error", "");
   for (const tag of accountForm.querySelectorAll("[data-has]")) tag.textContent = account?.[`has_${tag.dataset.has}`] ? "✓ salvata" : "";
@@ -778,6 +791,10 @@ async function saveAccount() {
   if (kind === "ics") payload.url = accountForm.ics_url.value;
   if (kind === "caldav") Object.assign(payload, { url: accountForm.caldav_url.value, username: accountForm.username.value, password: accountForm.password.value });
   if (kind === "microsoft") Object.assign(payload, { client_id: accountForm.client_id.value, tenant: accountForm.tenant.value });
+  if (kind === "google" && accountForm.google_client_json.files[0]) {
+    try { payload.client_config = JSON.parse(await accountForm.google_client_json.files[0].text()); }
+    catch { return setText("account-error", "Il file selezionato non è un JSON OAuth valido."); }
+  }
   const response = await fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) return setText("account-error", result.error || `Errore HTTP ${response.status}`);
@@ -785,7 +802,7 @@ async function saveAccount() {
   renderAccounts();
   accountDialog.close();
   const saved = accounts.find((a) => a.id === result.id);
-  accountStatus(saved?.kind === "microsoft" && !saved.has_refresh_token ? "Account salvato: ora premi «Collega»." : "Account salvato: premi «Prova» per verificarlo.");
+  accountStatus(["microsoft", "google"].includes(saved?.kind) && !saved.has_refresh_token ? "Account salvato: ora premi «Collega»." : "Account salvato: premi «Prova» per verificarlo.");
 }
 
 $("#account-add").addEventListener("click", () => openAccountDialog());

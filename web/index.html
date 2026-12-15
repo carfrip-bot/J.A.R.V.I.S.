@@ -375,7 +375,7 @@
       <div class="wide accounts">
         <h3>POSTA E CALENDARIO</h3>
         <label class="check"><input type="checkbox" name="agenda_enabled">
-          <span>Chiedi di agenda e posta a parole tue («domani sono libero?», «cosa voleva Marco?») · in sola lettura</span>
+          <span>Chiedi di agenda e posta a parole tue («domani sono libero?», «cosa voleva Marco?»). Per aggiungere eventi, JARVIS chiede conferma.</span>
         </label>
         <label>Chi capisce le richieste su agenda e posta
           <select name="agenda_ai">
@@ -411,6 +411,7 @@
           <option value="imap">Posta · IMAP (Gmail, iCloud, Aruba, Fastmail…)</option>
           <option value="ics">Calendario · indirizzo iCal (Google, Outlook.com, altri)</option>
           <option value="caldav">Calendario · CalDAV (iCloud, Fastmail, Nextcloud…)</option>
+          <option value="google">Google Calendar · OAuth (lettura e scrittura)</option>
           <option value="microsoft">Microsoft · Outlook / Microsoft 365 (posta e calendario)</option>
         </select>
       </label>
@@ -443,6 +444,9 @@
       </label>
       <label data-kind="microsoft">Directory (tenant)
         <input name="tenant" value="common" autocomplete="off">
+      </label>
+      <label class="wide" data-kind="google">File JSON OAuth Google · app desktop
+        <input name="google_client_json" type="file" accept="application/json,.json">
       </label>
       <p class="tiny wide" id="account-help"></p>
     </div>

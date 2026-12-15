@@ -8,6 +8,7 @@ jarvis_memory.tmp
 jarvis_memory.corrupt.json
 jarvis_settings.json
 jarvis_accounts.json
+jarvis_parser_aliases.json
 *.sqlite
 *.sqlite-journal
 *.db

@@ -121,11 +121,13 @@ Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ
 
 ## Posta e calendario
 
-Chiedi a parole tue: «giovedì pomeriggio ce la faccio ad andare in palestra?», «cosa voleva Marco?», «e venerdì invece?».
-Un modello decide se leggere calendario o posta, JARVIS legge e il modello risponde a parole sue. Fasce libere e distanza
-delle date le calcola il codice. Le altre frasi proseguono verso il modello scelto per la chat. Si disattiva da Impostazioni.
+Chiedi a parole tue: «giovedì pomeriggio ce la faccio ad andare in palestra?», «cosa voleva Marco?», «e venerdì invece?» o «l'ultima settimana dell'anno?».
+Le domande comuni riconosciute dal parser ricevono risposta diretta; per le richieste più libere il modello decide se leggere
+calendario o posta, JARVIS recupera i dati e il modello risponde a parole sue. Fasce libere e distanza delle date le calcola
+il codice. Le altre frasi proseguono verso il modello scelto per la chat. Si disattiva da Impostazioni.
 
-Chi capisce queste richieste lo scegli tu (all'installazione o in Impostazioni), indipendentemente dal modello della chat:
+JARVIS può imparare la formulazione di nuovi ordini e salvarla automaticamente nel parser per velocizzare le richieste simili successive.
+Le regole sono in `jarvis_parser_aliases.json` e si azzerano eliminando quel file.
 
 | | Modello offline (predefinito) | Modelli cloud |
 |---|---|---|
@@ -133,34 +135,40 @@ Chi capisce queste richieste lo scegli tu (all'installazione o in Impostazioni),
 | PC | consigliata una GPU: la risposta inizia in meno di un secondo | va bene anche poco potente |
 | Cosa esce dal PC | nulla verso i modelli | domande, conversazione recente, impegni e testo delle mail lette vanno al fornitore |
 
-- Con i **modelli cloud** si parte dal fornitore scelto per la chat (Gemini, altrimenti Groq) e si ripiega sull'altro. Il
-  fornitore può conservare o usare i dati secondo le proprie condizioni. Ogni frase costa una richiesta in più sulla quota.
+- Con i **modelli cloud** si parte dal provider scelto per la chat (Gemini, altrimenti Groq) e si ripiega sull'altro se necessario.
+  Il provider può conservare o usare i dati secondo le proprie condizioni. Le domande comuni riconosciute dal parser non chiamano il modello.
 - In **entrambi i casi** domanda e risposta non finiscono nella memoria persistente, e il modello della chat nei turni
   successivi vede solo una nota. Le risposte sono lette con la voce scelta: **con Cartesia il testo passa dai suoi server**;
   per tenerlo sul PC scegli Supertonic o Piper.
-- Se il modello scelto non risponde restano solo le frasi più comuni («che impegni ho oggi», «che devo fare domani», «qual è
-  il mio prossimo impegno», «controlla le mail importanti»), riconosciute senza modello.
+- Se il modello scelto non risponde restano solo le frasi più comuni nel parser, riconosciute senza modello.
 - Un modello può sbagliare, soprattutto quelli piccoli. Per le cose che contano controlla il calendario o la mail.
 
-Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). È tutto in **sola lettura**: JARVIS
-non scrive, non cancella e non segna le mail come lette.
+Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). La posta resta in **sola lettura**:
+JARVIS non scrive, non cancella e non segna le mail come lette. Può aggiungere eventi ai calendari CalDAV, Google Calendar OAuth
+e Microsoft quando gli racconti un impegno futuro o chiedi di inserirlo. Se mancano titolo, giorno, orario o durata, te li chiede
+uno alla volta e salva l'evento appena sono chiari; gli indirizzi iCal restano in sola lettura.
 
 | Tipo | Per | Credenziali |
 |---|---|---|
 | IMAP | posta di Gmail, iCloud, Fastmail, Yahoo, Aruba, Zoho e di qualsiasi casella | utente + password per le app |
 | Indirizzo iCal | Google Calendar (indirizzo segreto), Outlook.com (calendario pubblicato), qualsiasi `.ics` | solo l'indirizzo |
 | CalDAV | iCloud, Fastmail, Nextcloud, Synology | utente + password per le app |
+| Google Calendar OAuth | Google Calendar (lettura e creazione eventi) | file JSON OAuth di un'app desktop |
 | Microsoft | Outlook.com, Hotmail, Microsoft 365: posta e calendario | app gratuita su Entra + collegamento con codice |
 
-- **Microsoft** ha chiuso IMAP con password (Outlook.com dal 16 settembre 2024, Exchange Online già prima) e non offre CalDAV:
-  si passa da Microsoft Graph. Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova registrazione
+- **Microsoft**: si passa da Microsoft Graph. Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova registrazione
   («account in qualsiasi directory e account Microsoft personali»), poi Autenticazione → «Consenti flussi per client pubblici»
-  = Sì, e Autorizzazioni API (delegate) `Mail.Read` e `Calendars.Read`. Si copia l'ID applicazione in JARVIS, si preme
+  = Sì, e Autorizzazioni API (delegate) `Mail.Read` e `Calendars.ReadWrite`. Si copia l'ID applicazione in JARVIS, si preme
   «Collega» e si conferma su microsoft.com/devicelogin con il codice mostrato. Alcune organizzazioni richiedono
   l'approvazione dell'amministratore.
 - **Google**: la posta di un Gmail personale si legge con IMAP e una «password per le app» (serve la verifica in due passaggi;
-  gli account di lavoro possono avere le password per le app disattivate dall'amministratore). Il calendario con l'indirizzo
-  segreto iCal. L'accesso con OAuth non c'è: finché l'app resta in modalità test, Google fa scadere il collegamento ogni 7 giorni.
+  gli account di lavoro possono avere le password per le app disattivate dall'amministratore). Per il calendario puoi usare
+  l'indirizzo segreto iCal in sola lettura oppure OAuth (consigliato), in questo modo:
+  - Crea un progetto Personal da qui: https://console.cloud.google.com/auth/overview/personal
+  - Abilita Google Calendar API nel progetto
+  - Crea un client OAuth di tipo **App desktop** in Personal mode e scarica il JSON
+  - Avvia JARVIS e seleziona il JSON appena scaricato in Impostazioni → Posta e calendario, quindi premi «Collega».
+    JARVIS apre il browser per autorizzare il tuo account; client secret e token vengono cifrati in `jarvis_accounts.json`.
 - Gli indirizzi iCal sono riservati (chi li ha vede il calendario) e, come password e token, sono **cifrati** con la stessa
   chiave maestra delle chiavi API, in `jarvis_accounts.json`.
 - Un account che non risponde viene segnalato a voce e non nasconde gli altri; se falliscono tutti i calendari JARVIS non dice
@@ -184,7 +192,8 @@ azzera, schermo intero.
 - Il server ascolta solo su `127.0.0.1` e rifiuta richieste da altri siti.
 - La wake-word è riconosciuta sul PC e l'audio non viene salvato.
 - Il riconoscimento dei comandi è quello del browser: l'audio del microfono va ai server di Google (Chrome) o Microsoft (Edge).
-- Con Groq il testo e la memoria vanno a Groq, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama); con Cartesia il testo da leggere va a Cartesia.
+- Con Groq il testo e la memoria vanno a Groq, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama);
+  con Cartesia il testo da leggere va a Cartesia.
 - Calendario e posta vanno a Groq o Google solo se scegli i modelli cloud per le [richieste su agenda e posta](#posta-e-calendario).
 - Il meteo è attivo solo se imposti una città (inviata a Open-Meteo).
 - Le chiavi API in `jarvis_settings.json` sono cifrate con AES-256-GCM (`enc:v1:...`). La chiave maestra da 256 bit

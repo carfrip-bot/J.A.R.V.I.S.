@@ -1,4 +1,4 @@
-"""Fonti di posta e calendario. Solo lettura: JARVIS non scrive, non cancella e non segna le mail come lette.
+"""Fonti di posta e calendario. La posta è in sola lettura; alcuni calendari consentono di creare eventi.
 
 imap       posta di qualsiasi provider (Gmail con password per le app, iCloud, Fastmail, Aruba, ...)
 ics        calendario da indirizzo iCal (anche l'indirizzo segreto di Google Calendar o quello pubblicato da Outlook.com)
@@ -14,9 +14,10 @@ import re
 import socket
 import ssl
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from email.policy import default as email_policy
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from urllib.parse import quote, urlencode, urljoin
@@ -286,16 +287,192 @@ class CalDAVSource:
                         found[(event.title, event.start, event.end)] = event
         return sorted(found.values(), key=lambda e: (e.start, e.title))
 
+    async def create_event(self, event: Event) -> str:
+        """Inserisce un evento nel primo calendario CalDAV che accetta VEVENT."""
+        calendars = await self.calendars()
+        if not calendars:
+            raise SourceError("Non trovo un calendario CalDAV scrivibile.")
+        def esc(value):
+            return str(value).replace("\\", "\\\\").replace(";", r"\;").replace(",", r"\,").replace("\n", r"\n")
+        uid = f"{uuid.uuid4()}@jarvis.local"
+        start = event.start.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        end = event.end.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//JARVIS//Calendar Event//IT", "BEGIN:VEVENT",
+                 f"UID:{uid}", f"DTSTAMP:{stamp}", f"DTSTART:{start}", f"DTEND:{end}", f"SUMMARY:{esc(event.title)}"]
+        if event.location:
+            lines.append(f"LOCATION:{esc(event.location)}")
+        lines += ["END:VEVENT", "END:VCALENDAR", ""]
+        body = "\r\n".join(lines).encode("utf-8")
+        url = urljoin(calendars[0].rstrip("/") + "/", f"{uid}.ics")
+        response = await self.http.request("PUT", url, data=body, auth=self.auth,
+            headers={"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"})
+        if response.status == 401:
+            raise SourceError("Il server CalDAV ha rifiutato utente o password.")
+        if response.status not in (201, 204):
+            raise SourceError(f"Il server CalDAV non ha creato l'evento (HTTP {response.status}).")
+        return self.label
+
     async def check(self, tz) -> str:
         now = datetime.now(tz)
         count = len(await self.events(now, now + timedelta(days=7)))
         return f"Collegato: {len(await self.calendars())} calendari, {count} eventi nei prossimi 7 giorni."
 
 
+# ------------------------------------------------------------------------------------------------ Google Calendar
+GOOGLE_API = "https://www.googleapis.com/calendar/v3"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+GOOGLE_SCOPES = (
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+)
+
+
+def _google_json(response) -> dict:
+    try:
+        body = response.json()
+        return body if isinstance(body, dict) else {}
+    except ValueError:
+        return {}
+
+
+class GoogleAuth:
+    def __init__(self, http, client_id: str, client_secret: str, refresh_token: str, save_token):
+        self.http, self.client_id, self.client_secret = http, client_id, client_secret
+        self.refresh_token, self._save = refresh_token, save_token
+        self._access, self._expires, self._lock = "", 0.0, asyncio.Lock()
+
+    async def token(self) -> str:
+        async with self._lock:
+            if self._access and time.monotonic() < self._expires - 60:
+                return self._access
+            if not self.refresh_token:
+                raise SourceError("Google Calendar non è ancora collegato: premi «Collega» nelle impostazioni.")
+            response = await self.http.request("POST", GOOGLE_TOKEN, data={
+                "client_id": self.client_id, "client_secret": self.client_secret,
+                "refresh_token": self.refresh_token, "grant_type": "refresh_token",
+            })
+            body = _google_json(response)
+            if "access_token" not in body:
+                if body.get("error") in ("invalid_grant", "unauthorized_client"):
+                    raise SourceError("L'accesso Google è scaduto o è stato revocato: premi «Ricollega» nelle impostazioni.")
+                detail = str(body.get("error_description") or body.get("error") or "")
+                raise SourceError(f"Google non ha rinnovato l'accesso{': ' + detail[:140] if detail else '.'}")
+            self._access = body["access_token"]
+            self._expires = time.monotonic() + int(body.get("expires_in", 3600))
+            if body.get("refresh_token") and body["refresh_token"] != self.refresh_token:
+                self.refresh_token = body["refresh_token"]
+                self._save(self.refresh_token)
+            return self._access
+
+
+class GoogleSource:
+    has_mail, has_calendar = False, True
+
+    def __init__(self, http, label: str, auth: GoogleAuth, tz):
+        self.http, self.label, self.auth, self.tz = http, label, auth, tz
+        self._calendar_cache: list[dict] | None = None
+        self._calendar_cache_until = 0.0
+
+    async def _get(self, path: str, params: dict) -> dict:
+        token = await self.auth.token()
+        url = f"{GOOGLE_API}{path}?{urlencode(params, quote_via=quote, safe='$,/:')}"
+        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}"})
+        if response.status in (401, 403):
+            raise SourceError("Google ha rifiutato la richiesta: controlla che Google Calendar API sia attiva e ricollega l'account.")
+        if response.status >= 400:
+            raise SourceError(f"Google Calendar ha risposto con l'errore {response.status}.")
+        return _google_json(response)
+
+    async def calendars(self) -> list[dict]:
+        if self._calendar_cache is not None and time.monotonic() < self._calendar_cache_until:
+            return list(self._calendar_cache)
+        found, page = [], None
+        while True:
+            params = {"maxResults": 250}
+            if page:
+                params["pageToken"] = page
+            data = await self._get("/users/me/calendarList", params)
+            found.extend(item for item in data.get("items", []) if item.get("accessRole") in ("owner", "writer", "reader"))
+            page = data.get("nextPageToken")
+            if not page:
+                self._calendar_cache = found
+                self._calendar_cache_until = time.monotonic() + 300
+                return list(found)
+
+    async def _calendar_events(self, calendar: dict, start: datetime, end: datetime) -> list[Event]:
+        calendar_id = quote(calendar.get("id", ""), safe="")
+        if not calendar_id:
+            return []
+        found, page = [], None
+        while True:
+            params = {
+                "timeMin": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "timeMax": end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "singleEvents": "true", "orderBy": "startTime", "maxResults": 250,
+            }
+            if page:
+                params["pageToken"] = page
+            data = await self._get(f"/calendars/{calendar_id}/events", params)
+            for item in data.get("items", []):
+                if item.get("status") == "cancelled":
+                    continue
+                first, last = item.get("start", {}), item.get("end", {})
+                all_day = "date" in first
+                if all_day:
+                    first_at = datetime.combine(date.fromisoformat(first["date"]), clock_time.min, self.tz)
+                    last_at = datetime.combine(date.fromisoformat(last["date"]), clock_time.min, self.tz)
+                else:
+                    first_at = datetime.fromisoformat(first["dateTime"].replace("Z", "+00:00")).astimezone(self.tz)
+                    last_at = datetime.fromisoformat(last["dateTime"].replace("Z", "+00:00")).astimezone(self.tz)
+                found.append(Event(item.get("summary") or "(senza titolo)", first_at, last_at, all_day,
+                                   (item.get("location") or "")[:200], self.label))
+            page = data.get("nextPageToken")
+            if not page:
+                return found
+
+    async def events(self, start: datetime, end: datetime) -> list[Event]:
+        calendars = await self.calendars()
+        limit = asyncio.Semaphore(8)
+
+        async def read(calendar):
+            async with limit:
+                return await self._calendar_events(calendar, start, end)
+
+        groups = await asyncio.gather(*(read(calendar) for calendar in calendars))
+        found = [event for group in groups for event in group]
+        return sorted(found, key=lambda event: (event.start, event.title))
+
+    async def create_event(self, event: Event) -> str:
+        token = await self.auth.token()
+        body = {
+            "summary": event.title,
+            "start": {"dateTime": event.start.isoformat()},
+            "end": {"dateTime": event.end.isoformat()},
+        }
+        if event.location:
+            body["location"] = event.location
+        response = await self.http.request(
+            "POST", f"{GOOGLE_API}/calendars/primary/events", json_body=body,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if response.status in (401, 403):
+            raise SourceError("Google ha rifiutato la creazione: ricollega l'account e accetta l'accesso al calendario.")
+        if response.status >= 400:
+            raise SourceError(f"Google Calendar non ha creato l'evento (HTTP {response.status}).")
+        return self.label
+
+    async def check(self, tz) -> str:
+        now = datetime.now(tz)
+        calendars = await self.calendars()
+        count = len(await self.events(now, now + timedelta(days=7)))
+        return f"Collegato: {len(calendars)} calendari, {count} eventi nei prossimi 7 giorni."
+
+
 # ----------------------------------------------------------------------------------------------- Microsoft Graph
 AUTHORITY = "https://login.microsoftonline.com"
 GRAPH = "https://graph.microsoft.com/v1.0"
-MS_SCOPE = "offline_access Mail.Read Calendars.Read"
+MS_SCOPE = "offline_access Mail.Read Calendars.ReadWrite"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 _REPLY_PREFIX = re.compile(r"^(re|r|rif|i|aw)\s*:", re.I)
 
@@ -388,7 +565,7 @@ class GraphSource:
         url = f"{GRAPH}{path}?{urlencode(params, quote_via=quote, safe='$,/:')}"
         response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}", "Prefer": prefer})
         if response.status in (401, 403):
-            raise SourceError("Microsoft ha rifiutato la richiesta: mancano i permessi (Mail.Read, Calendars.Read) o l'accesso è scaduto.")
+            raise SourceError("Microsoft ha rifiutato la richiesta: mancano i permessi (Mail.Read, Calendars.ReadWrite) o l'accesso è scaduto.")
         if response.status >= 400:
             raise SourceError(f"Microsoft ha risposto con l'errore {response.status}.")
         return _ms_json(response)
@@ -406,6 +583,21 @@ class GraphSource:
             first, last = _graph_time(item["start"]["dateTime"]).astimezone(self.tz), _graph_time(item["end"]["dateTime"]).astimezone(self.tz)
             found.append(Event(item.get("subject") or "(senza titolo)", first, last, bool(item.get("isAllDay")), (item.get("location") or {}).get("displayName") or "", self.label))
         return sorted(found, key=lambda e: (e.start, e.title))
+
+    async def create_event(self, event: Event) -> str:
+        token = await self.auth.token()
+        body = {"subject": event.title,
+                "start": {"dateTime": event.start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"},
+                "end": {"dateTime": event.end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}}
+        if event.location:
+            body["location"] = {"displayName": event.location}
+        response = await self.http.request("POST", f"{GRAPH}/me/events", json_body=body,
+            headers={"Authorization": f"Bearer {token}"})
+        if response.status in (401, 403):
+            raise SourceError("Microsoft ha rifiutato la creazione: ricollega l'account e accetta Calendars.ReadWrite.")
+        if response.status >= 400:
+            raise SourceError(f"Microsoft non ha creato l'evento (HTTP {response.status}).")
+        return self.label
 
     async def mail(self, since: datetime, vips) -> MailSummary:
         data = await self._get("/me/mailFolders/inbox/messages", {

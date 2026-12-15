@@ -49,11 +49,16 @@ class MemoryStore:
     def count(self) -> int:
         return len(self.facts)
 
-    def build_system_prompt(self, base_prompt: str, max_items: int = 50) -> str:
-        if not self.facts:
+    def build_system_prompt(self, base_prompt: str, max_items: int = 50, exclude_texts=None) -> str:
+        excluded = {" ".join(str(text).split()) for text in (exclude_texts or []) if str(text).strip()}
+        facts = [
+            item for item in self.facts
+            if " ".join(str(item.get("text", "")).split()) not in excluded
+        ]
+        if not facts:
             return base_prompt
         lines = "\n".join(
-            f"- [{item.get('timestamp', '')}] {item.get('text', '')}" for item in self.facts[-max_items:]
+            f"- [{item.get('timestamp', '')}] {item.get('text', '')}" for item in facts[-max_items:]
         )
         return (
             f"{base_prompt}\n\n"

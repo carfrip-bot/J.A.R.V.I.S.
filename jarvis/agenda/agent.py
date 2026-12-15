@@ -1,8 +1,8 @@
-"""Richieste libere su agenda e posta, capite e raccontate da un modello: locale (Ollama) o cloud, a scelta.
+"""Richieste libere su agenda e posta, con scorciatoie locali per le frasi già riconosciute.
 
-Due passaggi: il modello decide se servono calendario o posta, e cosa leggere, chiamando uno «strumento»; JARVIS legge
-i dati e il modello risponde a parole sue usando solo quelli. Al secondo passaggio non ha strumenti: il testo di una
-mail non può fargli fare nulla. Se il modello scelto non risponde restano le frasi di intent.py.
+Per le domande comuni il parser risponde direttamente. Per le richieste più libere il modello sceglie quali dati leggere,
+poi JARVIS li recupera e il modello formula la risposta. Al secondo passaggio non ha strumenti: il testo di una mail non
+può fargli fare nulla. Se il modello scelto non risponde restano le frasi di intent.py.
 """
 
 import asyncio
@@ -15,7 +15,8 @@ from datetime import date, datetime, time as clock_time, timedelta
 from ..config import JARVIS_PERSONA
 from ..llm import ollama_messages
 from .briefing import MONTHS, WEEKDAYS, day_name, render_calendar, render_mail
-from .intent import Intent, normalize
+from .intent import Intent, detect, learn_alias, normalize
+from .models import Event, SourceError
 from .service import FAILED, NO_CALENDAR, NO_MAIL, SOURCE_TIMEOUT_S
 
 DECIDE_TIMEOUT_S = 30  # la prima richiesta può dover caricare il modello
@@ -29,6 +30,54 @@ DAY_STARTS, DAY_ENDS = 8, 22  # ore fra cui ha senso parlare di tempo libero
 _ONLY_PHRASES = "per agenda e posta, per ora, capisco solo le richieste più comuni."
 MODEL_DOWN = {"local": f"Il modello locale non risponde: {_ONLY_PHRASES}", "cloud": f"I modelli cloud non rispondono: {_ONLY_PHRASES}"}
 _DATE = re.compile(rf"\b(\d{{1,2}})(?:\s+({'|'.join(MONTHS)})(?:\s+(\d{{4}}))?|/(\d{{1,2}})/(\d{{4}}))\b", re.I)
+_EVENT_MUTATION = re.compile(r"\b(aggiung\w*|cre\w*|fiss\w*|prenot\w*|inser\w*|spost\w*|modific\w*|cancell\w*|elimin\w*|annull\w*)\b")
+_PLAN_STATEMENT = re.compile(r"\b(devo|dovro|dovrei|ho\s+(?:(?:un|una|l|la|il|lo)\s+)?(?:impegn\w*|appuntament\w*|riunion\w*|visita|colloquio|esame|incontro|lezione|viaggio|cena|pranzo|dentista|medico)|andro|vado|passo|porto|inizio)\b")
+_CALENDAR_LOOKUP = re.compile(r"\b(quando|che|quali|dimmi|mostra|controlla|guarda|libero|libera|impegn\w*|in calendario|cosa ho|quanti)\b")
+_CALENDAR_TOPIC = re.compile(r"\b(calendari\w*|agenda|impegn\w*|appuntament\w*|riunion\w*|event\w*|programma|fasce libere)\b")
+_MAIL_TOPIC = re.compile(r"\b(mail|email|e mail|posta|pec|gmail|messagg\w*|inbox)\b")
+_MAIL_LOOKUP = re.compile(
+    r"\b(controll\w*|legg\w*|mostr\w*|guard\w*|cerc\w*|trov\w*|riepilog\w*|riassum\w*|"
+    r"ricevut\w*|arrivat\w*|nuov\w*|ultim\w*|important\w*|urgenti?|non lett\w*|"
+    r"mi ha scritto|mi hanno scritto|hai scritto|cosa dice|che dice|cosa voleva|che voleva|"
+    r"ho ricevuto|mi e arrivat\w*|sono arrivat\w*|posta da leggere|qualcuno mi ha scritto)\b"
+)
+_COLLOQUIAL_MAIL = re.compile(
+    r"\b(chi mi ha scritto|cosa voleva|che voleva|come mi ha risposto|"
+    r"cosa mi ha risposto|che mi ha risposto)\b"
+)
+_MAIL_COMPOSE = re.compile(r"\b(scriv\w*|invi\w*|mand\w*|compon\w*|redig\w*)\b")
+_COLLOQUIAL_CALENDAR = re.compile(
+    r"\b(come sono mess\w*|come sto mess\w*|che mi aspett\w*|cosa mi aspett\w*|"
+    r"sono liber\w*|ce la faccio|mi tocca|ho da fare|ho qualcosa|che programmi ho)\b"
+)
+_NUMBER_WORD = r"(?:una?|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici)"
+_MONTH_WORD = "|".join(MONTHS)
+_EVENT_ACTION = re.compile(
+    r"\b(andare|vado|andro|passare|passo|portare|porto|consegnare|consegno|ritirare|ritiro|"
+    r"incontrare|incontro|vedere|vedo|sentire|sento|iniziare|inizio|"
+    r"visita|dentista|medico|riunione|appuntamento|colloquio|esame|lezione|"
+    r"posta|ufficio|stazione|aeroporto)\b"
+)
+_FUTURE_DATE = re.compile(
+    rf"\b(oggi|domani|dopodomani|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica|"
+    rf"(?:tra|fra|in)\s+(?:\w+\s+){{0,3}}(?:giorn\w*|settiman\w*|mes\w*)|"
+    rf"prossim\w*\s+settiman\w*|settimana prossima|(?:il\s+)?\d{{1,2}}\s+(?:di\s+)?(?:{_MONTH_WORD})|"
+    rf"il\s+\d{{1,2}}|\d{{1,2}}/\d{{1,2}})\b"
+)
+_FUTURE_TIME = re.compile(
+    rf"\b(alle?\s+(?:\d{{1,2}}|{_NUMBER_WORD})|dalle?\s+(?:\d{{1,2}}|{_NUMBER_WORD})|"
+    rf"verso\s+le\s+(?:\d{{1,2}}|{_NUMBER_WORD})|\d{{1,2}}[:.]\d{{2}}|"
+    rf"mattina|mattino|pomeriggio|sera|mezzogiorno|mezzanotte|"
+    rf"per\s+(?:un\w*|due|\d+)\s+(?:orett\w*|ore|ora|minut\w*)|"
+    rf"un paio d ore|un orett\w*|mezz ora)\b"
+)
+_FOLLOWUP_START = re.compile(r"^(e|invece|allora|poi|anche|ma|però)\b")
+_FOLLOWUP_REFERENCE = re.compile(
+    r"\b(venerdi|lunedi|martedi|mercoledi|giovedi|sabato|domenica|oggi|domani|dopodomani|"
+    r"settimana|mese|anno|mail|email|posta|calendario|agenda|appuntament\w*|"
+    r"cosa dice|che dice|quanto|quando|quale|quali|a che ora|fino a quando|"
+    r"e questo|e quello)\b"
+)
 
 
 def _tool(name: str, description: str, properties: dict, required: tuple = ()) -> dict:
@@ -41,6 +90,14 @@ def _text(description: str) -> dict:
 
 
 TOOLS = [
+    _tool("proponi_evento", "Prepara o completa un evento quando l'utente chiede di aggiungerlo o descrive un proprio impegno futuro da mettere in calendario. Indica solo i dati detti dall'utente; ometti quelli mancanti.", {
+        "titolo": _text("titolo breve, ricavato dalla descrizione dell'impegno; vuoto se non si capisce"),
+        "data": _text("data locale ISO YYYY-MM-DD, calcolata in base a oggi; vuota se non specificata"),
+        "ora_inizio": _text("ora locale HH:MM in formato 24 ore; vuota se manca"),
+        "ora_fine": _text("ora locale HH:MM in formato 24 ore se specificata; altrimenti vuota"),
+        "durata_minuti": {"type": "integer", "description": "durata esplicita convertita in minuti (un paio d'ore = 120); ometti se non specificata"},
+        "luogo": _text("luogo se specificato, altrimenti stringa vuota"),
+    }),
     _tool("leggi_calendario", "Legge gli impegni nel calendario dell'utente. Serve anche per sapere se è libero.", {
         "da": _text("primo giorno, AAAA-MM-GG"),
         "a": _text("ultimo giorno compreso, AAAA-MM-GG"),
@@ -74,23 +131,39 @@ def _today_line(now: datetime) -> str:
     return f"Adesso è {WEEKDAYS[now.weekday()]} {now.date().isoformat()}, ore {now:%H:%M}."
 
 
-def decide_prompt(now: datetime, history: list[dict]) -> str:
+def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None = None) -> str:
     today = now.date()
     days = ", ".join(f"{WEEKDAYS[(today + timedelta(i)).weekday()]} = {today + timedelta(i)}" for i in range(14))
+    pending = ""
+    if pending_event:
+        known = ", ".join(
+            f"{name}={pending_event[key]}" for key, name in (
+                ("titolo", "titolo"), ("data", "data"), ("ora_inizio", "ora iniziale"),
+                ("ora_fine", "ora finale"), ("durata_minuti", "durata in minuti"), ("luogo", "luogo"),
+            ) if pending_event.get(key) not in (None, "")
+        ) or "nessun dato ancora raccolto"
+        pending = (
+            "\nL'utente sta completando questo stesso evento: " + known + ". "
+            "La sua ultima risposta va interpretata come dettagli mancanti dell'evento, non come una nuova richiesta. "
+            "Conserva i dati noti e usa proponi_evento con i valori aggiornati."
+        )
     return (
         "Decidi se per rispondere alla frase dell'utente bisogna leggere il suo calendario o la sua posta.\n"
         f"{_today_line(now)}\nProssimi giorni: {days}.\n"
         "- leggi_calendario: impegni, appuntamenti, riunioni, orari, programmi, tempo libero. Anche quando chiede "
         "indirettamente: «sono libero?», «ce la faccio ad andare in palestra?», «mi tocca correre?», «che mi aspetta?».\n"
         "- leggi_mail: posta, messaggi, «mi ha scritto qualcuno?», «cosa voleva Anna?», che cosa dice una mail.\n"
+        "- proponi_evento: quando chiede di aggiungere/segna/fissa un evento oppure dichiara un impegno futuro personale da mettere in calendario (per esempio «dopodomani devo consegnare un pacco alle poste»). Anche una fascia futura concreta detta in forma abbreviata (per esempio «tra 3 giorni dalle 9 per un'ora») va trattata come richiesta di evento: chiedi solo il titolo mancante. Non chiamarlo per ipotesi o desideri vaghi. Se l'utente sta completando un evento, interpreta la risposta come dettagli dello stesso evento e copia tutti i dati già noti.\n"
+        "- Se chiede se un appuntamento è già in calendario o se è libero, usa leggi_calendario; se afferma che deve/andrà a fare qualcosa e non lo formula come domanda, usa proponi_evento.\n"
+        "- Per proponi_evento non inventare data, ora, durata o titolo: indica solo ciò che è esplicito o inequivocabile e ometti i campi ignoti. Interpreta forme colloquiali come «dopodomani», «tra/fra N giorni», «tra tre settimane», «lunedì prossimo», «il lunedì della prossima settimana», «sabato che viene», «il fine settimana che viene», «alle nove», «alle/dalle 9 di mattina», «verso le 3 del pomeriggio», «dalle 9 alle 10», «per un'oretta», «un paio d'ore», «mezz'ora» e «45 minuti»; normalizza date in YYYY-MM-DD, orari in 24 ore e durate in minuti. Se l'orario è ambiguo o il giorno indicato è un intervallo (per esempio weekend o settimana), non indovinare: chiedi la precisione necessaria.\n"
         "- leggi_riepilogo: solo per un quadro generale («com'è la mia giornata?», «che mi aspetta domani?»), senza distinguere "
         "fra impegni e posta. Per cose urgenti o importanti da sapere usa leggi_mail con testo true.\n"
-        "- Non chiedere mai chiarimenti: le date le ricavi tu. Un giorno della settimana è il prossimo in elenco. "
+        "- Per leggere il calendario, ricava le date dal contesto; un giorno della settimana è il prossimo in elenco. "
         "Senza indicazioni di tempo, da oggi a 7 giorni; se cerca un impegno preciso, da oggi a 90 giorni.\n"
         "- Le domande di seguito («e venerdì?», «e cosa dice?») si riferiscono alla conversazione recente: chiama di nuovo lo strumento.\n"
         "- Se la frase non riguarda i SUOI impegni o la SUA posta (conoscenze, chiacchiere, meteo, ricette, scrivere "
         "un testo, altri comandi), non chiamare nulla e rispondi soltanto: NO\n"
-        f"Conversazione recente:\n{_recent(history)}"
+        f"Conversazione recente:\n{_recent(history)}{pending}"
     )
 
 
@@ -123,6 +196,117 @@ def period(args: dict, today: date) -> tuple[date, date]:
     if last < first:
         first, last = last, first
     return first, min(last, first + timedelta(days=MAX_SPAN_DAYS))
+
+
+def _event_date(value, today: date) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        pass
+    text = normalize(raw)
+    if text == "oggi":
+        return today
+    if text == "domani":
+        return today + timedelta(days=1)
+    if text == "dopodomani":
+        return today + timedelta(days=2)
+    number_words = {"un": 1, "uno": 1, "una": 1, "due": 2, "tre": 3, "quattro": 4, "cinque": 5, "sei": 6, "sette": 7, "otto": 8, "nove": 9, "dieci": 10, "undici": 11, "dodici": 12}
+    delta = re.search(r"\b(?:tra|fra|in)\s+(\d+|un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici)\s+giorn", text)
+    if delta:
+        count = int(delta.group(1)) if delta.group(1).isdigit() else number_words[delta.group(1)]
+        return today + timedelta(days=count)
+    for index, weekday in enumerate(WEEKDAYS):
+        if re.search(rf"\b{normalize(weekday)}\b", text):
+            if "prossima settimana" in text or "settimana prossima" in text:
+                monday = today + timedelta(days=7 - today.weekday())
+                return monday + timedelta(days=index)
+            return today + timedelta(days=(index - today.weekday()) % 7 or 7)
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d/%m"):
+        try:
+            parsed = datetime.strptime(raw, fmt).date()
+            if fmt == "%d/%m":
+                parsed = parsed.replace(year=today.year)
+            return parsed
+        except ValueError:
+            continue
+    return None
+
+
+def _event_time(value):
+    if isinstance(value, clock_time):
+        return value
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    text = normalize(raw)
+    if "mezzogiorno" in text:
+        return clock_time(12)
+    if "mezzanotte" in text:
+        return clock_time(0)
+    words = {"una": 1, "un": 1, "due": 2, "tre": 3, "quattro": 4, "cinque": 5, "sei": 6, "sette": 7, "otto": 8, "nove": 9, "dieci": 10, "undici": 11, "dodici": 12}
+    match = re.search(r"\b(\d{1,2}|una|un|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici)(?:[:.h](\d{1,2}))?\b", text)
+    if not match:
+        return None
+    if not match.group(1).isdigit() and not re.search(r"\b(alle|all|dalle|verso|mattina|mattino|pomeriggio|sera|notte)\b", text):
+        return None
+    hour = int(match.group(1)) if match.group(1).isdigit() else words[match.group(1)]
+    minute = int(match.group(2) or 0)
+    if not match.group(2) and "e mezza" in text:
+        minute = 30
+    elif not match.group(2) and "e un quarto" in text:
+        minute = 15
+    elif not match.group(2) and "meno un quarto" in text:
+        hour, minute = hour - 1, 45
+    if minute > 59:
+        return None
+    if ("pomeriggio" in text or "sera" in text or re.search(r"\bpm\b", text)) and 1 <= hour < 12:
+        hour += 12
+    elif ("mattina" in text or "mattino" in text or "notte" in text or re.search(r"\bam\b", text)) and hour == 12:
+        hour = 0
+    try:
+        return clock_time(hour, minute)
+    except ValueError:
+        return None
+
+
+def _event_duration(value):
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if value > 0 else None
+    if isinstance(value, float) and value.is_integer():
+        return int(value) if value > 0 else None
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    text = normalize(raw)
+    if "paio" in text:
+        return 120
+    if "mezz ora" in text or "mezza ora" in text or "mezzora" in text:
+        return 30
+    if "un quarto d ora" in text or "un quarto di ora" in text:
+        return 15
+    match = re.search(r"\d+", text)
+    numbers = {"un": 1, "uno": 1, "una": 1, "due": 2, "tre": 3, "quattro": 4, "cinque": 5, "sei": 6, "sette": 7, "otto": 8, "nove": 9, "dieci": 10, "undici": 11, "dodici": 12}
+    count = int(match.group()) if match else next((n for word, n in numbers.items() if re.search(rf"\b{word}\b", text)), 0)
+    if not count:
+        return None
+    if "orett" in text:
+        return count * 60
+    if "e mezza" in text and re.search(r"\b(ora|ore)\b", text):
+        return count * 60 + 30
+    if "e un quarto" in text and re.search(r"\b(ora|ore)\b", text):
+        return count * 60 + 15
+    if re.search(r"\b(ora|ore|hour|hours|hr|hrs)\b", text):
+        return count * 60
+    if "minut" in text or count:
+        return count
+    return None
 
 
 def _last_day(event) -> date:
@@ -202,6 +386,7 @@ class AgendaAgent:
     def __init__(self, service, settings, chat=ollama_messages, cloud_chat=None):
         self.service, self.settings, self.chat, self.cloud_chat = service, settings, chat, cloud_chat
         self._down_until: dict[str, float] = {}  # per modalità: cambiando scelta si riprova subito
+        self._pending_event = None
 
     def _mode(self) -> str:
         return "cloud" if self.settings["agenda_ai"] == "cloud" and self.cloud_chat else "local"
@@ -212,6 +397,63 @@ class AgendaAgent:
 
     def _has_accounts(self) -> bool:
         return any(self.service.summary().values())
+
+    def _direct_read(self, prompt: str) -> bool:
+        text = normalize(prompt)
+        if not detect(prompt, self.service.now().date()) or _EVENT_MUTATION.search(text):
+            return False
+        commitment = _PLAN_STATEMENT.search(text) and "?" not in prompt and not _CALENDAR_LOOKUP.search(text)
+        return not commitment
+
+    @staticmethod
+    def _should_consult(prompt: str, history: list[dict]) -> bool:
+        """Evita il secondo modello sulle chat generiche; mantiene il routing ad alta copertura per agenda e posta."""
+        text = normalize(prompt)
+        if not text:
+            return False
+
+        # Le risposte brevi a un turno privato spesso completano una domanda colloquiale senza ripetere l'argomento.
+        if history and history[-1].get("role") == "assistant" and "private" in history[-1]:
+            words = text.split()
+            if len(words) <= 12 and (
+                _FOLLOWUP_REFERENCE.search(text)
+                or (_FOLLOWUP_START.search(text) and re.search(r"\b(che|cosa|quale|quali|quando|quanto|e)\b", text))
+            ):
+                return True
+
+        has_calendar = bool(_CALENDAR_TOPIC.search(text))
+        has_mail = bool(_MAIL_TOPIC.search(text))
+        has_date = bool(_FUTURE_DATE.search(text))
+        has_time = bool(_FUTURE_TIME.search(text))
+
+        if has_mail and not _MAIL_COMPOSE.search(text) and (
+            _MAIL_LOOKUP.search(text) or _COLLOQUIAL_MAIL.search(text)
+            or re.search(r"\b(mia|mie|miei|mi|ho|hai|qualcuno|nuove?)\b", text)
+        ):
+            return True
+        if _COLLOQUIAL_MAIL.search(text) and not _MAIL_COMPOSE.search(text):
+            return True
+        if has_calendar and (
+            _CALENDAR_LOOKUP.search(text) or _COLLOQUIAL_CALENDAR.search(text)
+            or _EVENT_MUTATION.search(text) or has_date or has_time
+            or re.search(r"\b(mio|mia|miei|mie|ho|mi|sono)\b", text)
+        ):
+            return True
+
+        # Impegni espressi come azioni future e fasce orarie dette come frammento sono richieste di inserimento.
+        if _PLAN_STATEMENT.search(text) and "?" not in prompt and (
+            has_date or has_time or _EVENT_ACTION.search(text) or has_calendar
+        ):
+            return True
+        if _EVENT_MUTATION.search(text) and (has_calendar or has_date or has_time):
+            return True
+        if has_date and has_time and len(text.split()) <= 16 and not re.search(
+            r"\b(meteo|tempo fara|piove|piovera|temperatura|che cos e|spieg\w*|scriv\w*|traduc\w*)\b", text
+        ):
+            return True
+        if _COLLOQUIAL_CALENDAR.search(text):
+            return True
+        return False
 
     async def warmup(self):
         """Carica il modello locale in anticipo, solo se è quello scelto e c'è qualcosa da leggere."""
@@ -226,6 +468,38 @@ class AgendaAgent:
 
     async def reply(self, prompt: str, history: list[dict], notify=None):
         """Flusso di testo privato, o None se la frase non riguarda agenda e posta."""
+        if self._pending_event:
+            pending = self._pending_event
+            answer = normalize(prompt).strip()
+            if re.fullmatch(r"(no|no grazie|annulla(?: l evento)?|annullalo|lascia stare|no lascia stare|non aggiungere(?: l evento)?|cancella(?: l evento)?)", answer):
+                self._pending_event = None
+                return self._literal("Va bene, non ho aggiunto l'evento.")
+            if self._direct_read(prompt):
+                self._pending_event = None
+                return self.service.answer(prompt)
+            if pending["state"] == "collecting":
+                mode = self._mode()
+                try:
+                    calls = await asyncio.wait_for(self.decide(prompt, history, pending), DECIDE_TIMEOUT_S)
+                except Exception as exc:
+                    self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
+                    print(f"[agenda] chiarimento evento non riuscito ({mode}): {exc!r}")
+                    if notify:
+                        notify(MODEL_DOWN[mode])
+                    return self._literal(pending["question"])
+                proposal = next((args for name, args in calls if name == "proponi_evento"), None)
+                if proposal is not None:
+                    return await self._propose_event(proposal)
+                if calls:
+                    self._pending_event = None
+                    return self._answer(prompt, history, calls)
+                return self._literal(pending["question"])
+            self._pending_event = None
+        if self._direct_read(prompt):
+            # Per le richieste che il parser gestisce già bene, evitiamo due passaggi del modello.
+            return self.service.answer(prompt)
+        if not self._should_consult(prompt, history):
+            return None
         mode = self._mode()
         if not self._has_accounts() or time.monotonic() < self._down_until.get(mode, 0):
             return self.service.answer(prompt)
@@ -237,12 +511,94 @@ class AgendaAgent:
             if notify:
                 notify(MODEL_DOWN[mode])
             return self.service.answer(prompt)
+        proposal = next((args for name, args in calls if name == "proponi_evento"), None)
+        if proposal is not None:
+            return await self._propose_event(proposal)
         return self._answer(prompt, history, calls) if calls else None
 
-    async def decide(self, prompt: str, history: list[dict]) -> list[tuple[str, dict]]:
-        messages = [{"role": "system", "content": decide_prompt(self.service.now(), history)}, {"role": "user", "content": prompt}]
+    async def _literal(self, text: str):
+        yield text + "\n"
+
+    async def _propose_event(self, args: dict):
+        sources = self.service.writable_calendars()
+        if not sources:
+            return self._literal("Non posso aggiungerlo: i calendari collegati tramite indirizzo iCal sono in sola lettura. Collega un account CalDAV, Google OAuth o Microsoft con permessi di scrittura.")
+        previous = self._pending_event if self._pending_event and self._pending_event["state"] == "collecting" else {}
+        item = {
+            "state": "collecting", "titolo": previous.get("titolo", ""),
+            "data": previous.get("data"), "ora_inizio": previous.get("ora_inizio"),
+            "ora_fine": previous.get("ora_fine"), "durata_minuti": previous.get("durata_minuti"),
+            "luogo": previous.get("luogo", ""), "label": sources[0].label,
+        }
+        if title := str(args.get("titolo") or "").strip():
+            item["titolo"] = title[:160]
+        if event_date := _event_date(args.get("data"), self.service.now().date()):
+            item["data"] = event_date
+        if start_time := _event_time(args.get("ora_inizio")):
+            item["ora_inizio"] = start_time
+        if end_time := _event_time(args.get("ora_fine")):
+            item["ora_fine"] = end_time
+        if duration := _event_duration(args.get("durata_minuti")):
+            item["durata_minuti"] = duration
+        if location := str(args.get("luogo") or "").strip():
+            item["luogo"] = location[:200]
+
+        # Compatibilità con risposte del modello nel vecchio formato ISO.
+        for field, key in (("inizio", "inizio"), ("fine", "fine")):
+            raw = str(args.get(field) or "").strip()
+            if raw:
+                try:
+                    value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    item["data"] = value.date()
+                    item["ora_inizio" if field == "inizio" else "ora_fine"] = value.timetz().replace(tzinfo=None)
+                except ValueError:
+                    pass
+
+        if not item["titolo"]:
+            item["question"] = "Che cosa devo segnare nel calendario?"
+        elif not item["data"]:
+            item["question"] = f"Per quale giorno devo segnare «{item['titolo']}»?"
+        elif not item["ora_inizio"]:
+            item["question"] = f"A che ora inizia «{item['titolo']}»?"
+        elif not item["ora_fine"] and not item["durata_minuti"]:
+            item["question"] = "A che ora termina, oppure quanto dura?"
+        else:
+            tz, now = self.service.tz(), self.service.now()
+            start = datetime.combine(item["data"], item["ora_inizio"], tzinfo=tz)
+            if item["ora_fine"]:
+                end = datetime.combine(item["data"], item["ora_fine"], tzinfo=tz)
+                if end <= start:
+                    end += timedelta(days=1)
+            else:
+                end = start + timedelta(minutes=item["durata_minuti"])
+            duration = end - start
+            if duration <= timedelta(0) or duration > timedelta(hours=12):
+                item["question"] = "L'evento deve durare al massimo 12 ore. A che ora termina o quanto dura?"
+            elif start < now - timedelta(minutes=1):
+                if item["data"] < now.date():
+                    item["data"] = None
+                    item["question"] = "Quella data è già passata. Per quale giorno futuro devo segnare l'evento?"
+                else:
+                    item["ora_inizio"] = None
+                    item["question"] = "Quell'orario è già passato. A che ora futura devo fissarlo?"
+            else:
+                event = Event(item["titolo"], start, end, location=item["luogo"], source=item["label"])
+                place = f", luogo {event.location}" if event.location else ""
+                self._pending_event = None
+                try:
+                    saved = await self.service.create_event(event)
+                    return self._literal(f"Ho aggiunto «{event.title}» il {event.start:%d/%m/%Y} dalle {event.start:%H:%M} alle {event.end:%H:%M}{place} al calendario {saved}.")
+                except (SourceError, asyncio.TimeoutError) as exc:
+                    return self._literal(f"Non sono riuscito ad aggiungere l'evento: {exc}")
+
+        self._pending_event = item
+        return self._literal(item["question"])
+
+    async def decide(self, prompt: str, history: list[dict], pending_event: dict | None = None) -> list[tuple[str, dict]]:
+        messages = [{"role": "system", "content": decide_prompt(self.service.now(), history, pending_event)}, {"role": "user", "content": prompt}]
         calls, said = [], ""
-        async with contextlib.aclosing(self._chat(messages, TOOLS, 0)) as stream:
+        tools = TOOLS if self.service.writable_calendars() else [t for t in TOOLS if t["function"]["name"] != "proponi_evento"]
+        async with contextlib.aclosing(self._chat(messages, tools, 0)) as stream:
             async for message in stream:
                 for call in message.get("tool_calls") or []:
                     function = call.get("function") or {}
@@ -377,6 +733,12 @@ class AgendaAgent:
             print(f"[agenda] {exc!r}")
             yield FAILED + "\n"
             return
+        if data and not problems and len(calls) == 1 and calls[0][0] == "leggi_calendario":
+            args = calls[0][1]
+            if not args.get("cerca") and args.get("da") and args.get("a"):
+                today = self.service.now().date()
+                first, last = period(args, today)
+                learn_alias(prompt, today, start=first, end=last)
         if data:
             request = f"{_today_line(self.service.now())}\nConversazione recente:\n{_recent(history, 4)}\n\nDATI LETTI:\n{data}\n\nDomanda: {prompt}"
             messages = [{"role": "system", "content": COMPOSE_PROMPT}, {"role": "user", "content": request}]

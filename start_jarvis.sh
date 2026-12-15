@@ -9,7 +9,7 @@ if [[ ! -x "$VENV_PY" ]]; then
   exit 1
 fi
 
-if ! "$VENV_PY" -c 'import aiohttp, psutil, supertonic, piper, faster_whisper, cryptography, dateutil, tzdata' >/dev/null 2>&1; then
+if ! "$VENV_PY" -c 'import aiohttp, psutil, supertonic, piper, google_auth_oauthlib, faster_whisper, cryptography, dateutil, tzdata' >/dev/null 2>&1; then
   echo "Installo le dipendenze mancanti..."
   "$VENV_PY" -m pip install -r "$ROOT/requirements.txt"
   "$VENV_PY" -m pip check

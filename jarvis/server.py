@@ -13,7 +13,7 @@ from .agenda.accounts import AccountError, AccountStore
 from .agenda.agent import AgendaAgent
 from .agenda.models import SourceError
 from .agenda.service import AgendaService
-from .config import GEMINI_MODELS, GROQ_MODELS, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
+from .config import GEMINI_MODELS, GROQ_MODELS, HISTORY_LIMIT, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
 from .llm import LLMError, LLMRouter, installed_ollama_models
 from .memory import MemoryStore
 from .settings import Settings
@@ -44,6 +44,7 @@ class State:
         self.agenda = AgendaService(self.accounts, self.settings)
         self.agent = AgendaAgent(self.agenda, self.settings, cloud_chat=self.llm.cloud_messages)
         self.ms_flows: dict[str, asyncio.Task] = {}
+        self.google_flows: dict[str, asyncio.Task] = {}
         self.telemetry = Telemetry(self.settings)
         self.history: list[dict] = []
         self.clients: set[web.WebSocketResponse] = set()
@@ -166,7 +167,11 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
             else:
                 state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
             await send(ws, state.info())
-            system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT)
+            recent_user_text = [
+                message.get("content", "") for message in state.history[-HISTORY_LIMIT:]
+                if message.get("role") == "user"
+            ]
+            system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT, exclude_texts=recent_user_text)
             if voice:
                 speaker = asyncio.create_task(speak(state, ws, turn, queue, started))
             async for delta in agenda or state.llm.stream(state.history, system_prompt, notify):
@@ -319,7 +324,15 @@ async def post_account(request: web.Request):
         raise web.HTTPUnsupportedMediaType()
     try:
         data = await request.json()
-        item = state.accounts.upsert(data if isinstance(data, dict) else {})
+        data = data if isinstance(data, dict) else {}
+        if data.get("kind") == "google" and isinstance(data.get("client_config"), dict):
+            config = data.pop("client_config")
+            desktop = config.get("installed")
+            if not isinstance(desktop, dict):
+                raise AccountError("Seleziona il file JSON OAuth di tipo App desktop scaricato da Google Cloud.")
+            data["client_id"] = desktop.get("client_id", "")
+            data["client_secret"] = desktop.get("client_secret", "")
+        item = state.accounts.upsert(data)
     except ValueError as exc:  # JSON non valido o AccountError
         return web.json_response({"error": str(exc) if isinstance(exc, AccountError) else "Richiesta non valida."}, status=400)
     await state.broadcast(state.info())
@@ -330,6 +343,8 @@ async def delete_account(request: web.Request):
     state: State = request.app[STATE]
     account_id = request.match_info["id"]
     if task := state.ms_flows.pop(account_id, None):
+        task.cancel()
+    if task := state.google_flows.pop(account_id, None):
         task.cancel()
     state.accounts.delete(account_id)
     await state.broadcast(state.info())
@@ -370,6 +385,33 @@ async def connect_microsoft(request: web.Request):
         "ok": True, "user_code": flow.get("user_code"), "verification_uri": flow.get("verification_uri"),
         "expires_in": flow.get("expires_in"),
     })
+
+
+async def connect_google(request: web.Request):
+    """Apre il flusso OAuth desktop e conserva il refresh token cifrato nell'account."""
+    state: State = request.app[STATE]
+    account_id = request.match_info["id"]
+    account = state.accounts.get(account_id)
+    if account is None or account["kind"] != "google":
+        return web.json_response({"ok": False, "message": "Account Google Calendar non trovato."}, status=404)
+    if account_id in state.google_flows and not state.google_flows[account_id].done():
+        return web.json_response({"ok": False, "message": "Il collegamento Google è già in corso: completa la finestra del browser."})
+
+    async def authorize():
+        try:
+            await state.agenda.google_finish(account_id)
+            message = "Account Google Calendar collegato."
+        except Exception as exc:
+            message = f"Collegamento Google Calendar non riuscito: {exc}"
+        finally:
+            state.google_flows.pop(account_id, None)
+        await state.broadcast({"type": "notice", "message": message})
+        await state.broadcast(state.info())
+
+    task = state.google_flows[account_id] = asyncio.create_task(authorize())
+    state.tasks.add(task)
+    task.add_done_callback(state.tasks.discard)
+    return web.json_response({"ok": True, "message": "Si aprirà il browser per autorizzare Google Calendar."})
 
 
 async def get_memory(request: web.Request):
@@ -472,6 +514,7 @@ def create_app(state: State | None = None) -> web.Application:
     app.router.add_delete("/api/accounts/{id}", delete_account)
     app.router.add_post("/api/accounts/{id}/test", test_account)
     app.router.add_post("/api/accounts/{id}/microsoft/connect", connect_microsoft)
+    app.router.add_post("/api/accounts/{id}/google/connect", connect_google)
     app.router.add_get("/api/memory", get_memory)
     app.router.add_delete("/api/memory", delete_memory)
     app.router.add_static("/static", WEB_DIR)

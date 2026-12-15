@@ -11,7 +11,8 @@ from .http import Http
 from .intent import detect
 from .models import MailSummary, SourceError
 from .sources import (
-    CalDAVSource, GraphSource, ICSSource, IMAPSource, MicrosoftAuth, ms_device_start, ms_device_wait, vip_list,
+    CalDAVSource, GoogleAuth, GoogleSource, GraphSource, ICSSource, IMAPSource, MicrosoftAuth,
+    ms_device_start, ms_device_wait, vip_list,
 )
 
 SOURCE_TIMEOUT_S = 25
@@ -54,9 +55,13 @@ class AgendaService:
             source = ICSSource(self.http, label, account["url"], tz)
         elif kind == "caldav":
             source = CalDAVSource(self.http, label, account["url"], account["username"], account["password"], tz)
-        else:
+        elif kind == "microsoft":
             save = lambda token, account_id=account["id"]: self.accounts.set_secret(account_id, "refresh_token", token)
             source = GraphSource(self.http, label, MicrosoftAuth(self.http, account["client_id"], account["tenant"], account.get("refresh_token", ""), save), tz)
+        else:
+            save = lambda token, account_id=account["id"]: self.accounts.set_secret(account_id, "refresh_token", token)
+            auth = GoogleAuth(self.http, account["client_id"], account["client_secret"], account.get("refresh_token", ""), save)
+            source = GoogleSource(self.http, label, auth, tz)
         self._sources[account["id"]] = (signature, source)
         return source
 
@@ -66,6 +71,19 @@ class AgendaService:
 
     def summary(self) -> dict:
         return {"calendars": len(self.sources("calendar")), "mail": len(self.sources("mail"))}
+
+    def writable_calendars(self) -> list:
+        """CalDAV, Google Calendar OAuth e Microsoft Graph supportano la creazione di eventi."""
+        return [source for source in self.sources("calendar") if callable(getattr(source, "create_event", None))]
+
+    async def create_event(self, event):
+        sources = self.writable_calendars()
+        if not sources:
+            raise SourceError("Non c'è un calendario scrivibile collegato. Gli indirizzi iCal sono in sola lettura; collega CalDAV, Google OAuth o Microsoft.")
+        source = sources[0]
+        label = await asyncio.wait_for(source.create_event(event), SOURCE_TIMEOUT_S)
+        self._memo.clear()
+        return label
 
     async def _cached(self, key: tuple, factory):
         hit = self._memo.get(key)
@@ -181,5 +199,16 @@ class AgendaService:
         if account is None:
             raise SourceError("Account non trovato.")
         token = await ms_device_wait(self.http, account["client_id"], account["tenant"], flow)
+        self.accounts.set_secret(account_id, "refresh_token", token)
+        self._sources.pop(account_id, None)
+
+    async def google_finish(self, account_id: str):
+        account = self.accounts.get(account_id)
+        if account is None or account["kind"] != "google":
+            raise SourceError("Account Google Calendar non trovato.")
+        from .google_oauth import google_desktop_authorize
+        token = await asyncio.to_thread(google_desktop_authorize, account["client_id"], account["client_secret"])
+        if not token:
+            raise SourceError("Google non ha restituito un refresh token. Riprova e accetta tutte le autorizzazioni richieste.")
         self.accounts.set_secret(account_id, "refresh_token", token)
         self._sources.pop(account_id, None)
