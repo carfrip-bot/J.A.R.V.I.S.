@@ -1,10 +1,12 @@
 """Fonti, account e servizio di posta e calendario, senza rete. Esegui con: python -m unittest discover -s tests"""
 
 import asyncio
+import base64
 import json
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from email import message_from_bytes
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -111,6 +113,58 @@ class IMAPTests(unittest.IsolatedAsyncioTestCase):
     async def test_microsoft_hosts_get_a_clear_message(self):
         with self.assertRaisesRegex(SourceError, "Microsoft"):
             await sources.IMAPSource("Outlook", "outlook.office365.com", 993, "a@b.it", "pw").mail(NOW, [])
+
+
+class GoogleGmailTests(unittest.IsolatedAsyncioTestCase):
+    def test_oauth_requests_only_the_calendar_and_gmail_permissions_needed(self):
+        self.assertEqual(set(sources.GOOGLE_SCOPES), {
+            "https://www.googleapis.com/auth/calendar.events",
+            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.send",
+        })
+        self.assertTrue(sources.GoogleSource.has_mail and sources.GoogleSource.has_calendar)
+
+    async def test_unread_mail_body_and_confirmed_send_api_payload(self):
+        raw = b"From: Anna <anna@example.com>\r\nTo: me@example.com\r\nSubject: Preventivo\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nImporto 42 euro.\r\n"
+        encoded = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+        class Http(FakeHttp):
+            async def request(self, method, url, **kwargs):
+                self.calls.append((method, url, kwargs))
+                if method == "GET" and url.startswith(f"{sources.GMAIL_API}/users/me/messages?"):
+                    return Response(200, {}, json.dumps({"messages": [{"id": "m1"}, {"id": "m2"}]}).encode())
+                if method == "GET" and url.startswith(f"{sources.GMAIL_API}/users/me/messages/m1?format=metadata"):
+                    data = {"internalDate": "1796800000000", "labelIds": ["UNREAD", "STARRED"], "payload": {"headers": [
+                        {"name": "From", "value": "Anna <anna@example.com>"}, {"name": "Subject", "value": "Preventivo"},
+                    ]}}
+                    return Response(200, {}, json.dumps(data).encode())
+                if method == "GET" and url.startswith(f"{sources.GMAIL_API}/users/me/messages/m2?format=metadata"):
+                    data = {"internalDate": "1796800000000", "labelIds": ["UNREAD"], "payload": {"headers": [
+                        {"name": "From", "value": "Shop <news@shop.example>"}, {"name": "Subject", "value": "Promo"},
+                        {"name": "List-Unsubscribe", "value": "<mailto:unsubscribe@shop.example>"},
+                    ]}}
+                    return Response(200, {}, json.dumps(data).encode())
+                if method == "GET" and url.endswith("/m1?format=raw"):
+                    return Response(200, {}, json.dumps({"raw": encoded}).encode())
+                if method == "POST" and url.endswith("/users/me/messages/send"):
+                    self.sent = kwargs["json_body"]
+                    return Response(200, {}, b'{"id":"sent-1"}')
+                return Response(404, {}, b"")
+
+        http, saved = Http(), []
+        auth = sources.GoogleAuth(http, "cid", "secret", "refresh", saved.append)
+        auth._access, auth._expires = "AT", 9e99
+        source = sources.GoogleSource(http, "Google", auth, ROME)
+        summary = await source.mail(NOW - timedelta(days=7), [])
+        self.assertEqual((summary.unread, [m.subject for m in summary.items]), (1, ["Preventivo"]))
+        self.assertEqual(await source.body("m1"), "Importo 42 euro.")
+        await source.send_mail("dest@example.com", "Riepilogo", "Buongiorno.", "cc@example.com")
+        decoded = base64.urlsafe_b64decode(http.sent["raw"] + "=" * (-len(http.sent["raw"]) % 4))
+        parsed = message_from_bytes(decoded)
+        self.assertEqual((parsed["To"], parsed["Cc"], parsed["Subject"]), ("dest@example.com", "cc@example.com", "Riepilogo"))
+        self.assertIn("Buongiorno", parsed.get_payload(decode=True).decode())
+        self.assertEqual(http.calls[-1][2]["headers"]["Authorization"], "Bearer AT")
 
 
 ICLOUD = "https://caldav.icloud.com"

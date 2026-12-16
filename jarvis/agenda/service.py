@@ -72,9 +72,26 @@ class AgendaService:
     def summary(self) -> dict:
         return {"calendars": len(self.sources("calendar")), "mail": len(self.sources("mail"))}
 
+    async def close(self):
+        close = getattr(self.http, "close", None)
+        if close:
+            await close()
+
     def writable_calendars(self) -> list:
         """CalDAV, Google Calendar OAuth e Microsoft Graph supportano la creazione di eventi."""
         return [source for source in self.sources("calendar") if callable(getattr(source, "create_event", None))]
+
+    def writable_mail(self) -> list:
+        """Restituisce le fonti che possono inviare messaggi, senza testare la rete."""
+        return [source for source in self.sources("mail") if callable(getattr(source, "send_mail", None))]
+
+    async def send_mail(self, to: str, subject: str, body: str, cc: str = "") -> str:
+        sources = self.writable_mail()
+        if not sources:
+            raise SourceError("Non c'è un account collegato con permesso di invio. Collega Google OAuth con l'ambito gmail.send.")
+        label = await asyncio.wait_for(sources[0].send_mail(to, subject, body, cc), SOURCE_TIMEOUT_S)
+        self._memo.clear()
+        return label
 
     async def create_event(self, event):
         sources = self.writable_calendars()

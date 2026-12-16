@@ -1,4 +1,4 @@
-"""OAuth desktop per collegare al proprio account Google Calendar personale."""
+"""OAuth desktop per collegare Gmail e Google Calendar dell'utente."""
 
 from .sources import GOOGLE_SCOPES
 

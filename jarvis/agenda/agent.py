@@ -11,6 +11,7 @@ import json
 import re
 import time
 from datetime import date, datetime, time as clock_time, timedelta
+from email.utils import getaddresses
 
 from ..config import JARVIS_PERSONA
 from ..llm import ollama_messages
@@ -42,10 +43,11 @@ _MAIL_LOOKUP = re.compile(
     r"ho ricevuto|mi e arrivat\w*|sono arrivat\w*|posta da leggere|qualcuno mi ha scritto)\b"
 )
 _COLLOQUIAL_MAIL = re.compile(
-    r"\b(chi mi ha scritto|cosa voleva|che voleva|come mi ha risposto|"
+    r"\b(chi mi ha scritto|cosa voleva|che voleva|come mi ha risposto|novita|"
     r"cosa mi ha risposto|che mi ha risposto)\b"
 )
-_MAIL_COMPOSE = re.compile(r"\b(scriv\w*|invi\w*|mand\w*|compon\w*|redig\w*)\b")
+_MAIL_COMPOSE = re.compile(r"\b(scrivi|scrivimi|scrivere|scriva|invia|inviare|inviami|inviarla|manda|mandare|mandami|mandala|componi|comporre|redigi|redigere|rispondi|rispondere)\b")
+_MAIL_BODY_REQUEST = re.compile(r"\b(cosa dice|che dice|di che parla|contenuto|contiene|testo della mail|testo dell email|corpo della mail|cosa c e scritto|che c e scritto|cosa hanno scritto|che hanno scritto|leggi la mail|leggi il messaggio|cosa voleva|che voleva|riassumi)\b")
 _COLLOQUIAL_CALENDAR = re.compile(
     r"\b(come sono mess\w*|come sto mess\w*|che mi aspett\w*|cosa mi aspett\w*|"
     r"sono liber\w*|ce la faccio|mi tocca|ho da fare|ho qualcosa|che programmi ho)\b"
@@ -108,6 +110,12 @@ TOOLS = [
         "cerca": _text("solo se chiede di un argomento: una parola dell'oggetto"),
         "testo": {"type": "boolean", "description": "true se serve sapere che cosa dice la mail"},
     }),
+    _tool("prepara_email", "Prepara un messaggio da inviare solo dopo aver mostrato all'utente destinatari, oggetto e testo e averne ricevuto conferma esplicita.", {
+        "destinatario": _text("indirizzi email esplicitamente forniti dall'utente"),
+        "cc": _text("indirizzi CC esplicitamente richiesti, altrimenti vuoto"),
+        "oggetto": _text("oggetto detto dall'utente o breve oggetto fedele al contenuto richiesto"),
+        "testo": _text("testo del messaggio; non aggiungere fatti o impegni non detti dall'utente"),
+    }),
     # Alcuni modelli cloud chiamano un solo strumento per volta: per «com'è la giornata» ne serve uno che legga tutto.
     _tool("leggi_riepilogo", "Legge insieme calendario e mail, quando chiede com'è la sua giornata o che novità ci sono in generale.", {
         "da": _text("primo giorno, AAAA-MM-GG; oggi se non dice altro"),
@@ -131,7 +139,7 @@ def _today_line(now: datetime) -> str:
     return f"Adesso è {WEEKDAYS[now.weekday()]} {now.date().isoformat()}, ore {now:%H:%M}."
 
 
-def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None = None) -> str:
+def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None = None, pending_email: dict | None = None) -> str:
     today = now.date()
     days = ", ".join(f"{WEEKDAYS[(today + timedelta(i)).weekday()]} = {today + timedelta(i)}" for i in range(14))
     pending = ""
@@ -147,12 +155,20 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
             "La sua ultima risposta va interpretata come dettagli mancanti dell'evento, non come una nuova richiesta. "
             "Conserva i dati noti e usa proponi_evento con i valori aggiornati."
         )
+    if pending_email:
+        known = ", ".join(f"{key}={pending_email[key]}" for key in ("destinatario", "cc", "oggetto", "testo") if pending_email.get(key))
+        pending += (
+            "\nC'è una bozza email in attesa di conferma: " + (known or "vuota") + ". "
+            "Non inviare mai qui: se l'utente modifica o completa la bozza, usa prepara_email con tutti i dati noti; "
+            "la conferma d'invio viene gestita separatamente."
+        )
     return (
         "Decidi se per rispondere alla frase dell'utente bisogna leggere il suo calendario o la sua posta.\n"
         f"{_today_line(now)}\nProssimi giorni: {days}.\n"
         "- leggi_calendario: impegni, appuntamenti, riunioni, orari, programmi, tempo libero. Anche quando chiede "
         "indirettamente: «sono libero?», «ce la faccio ad andare in palestra?», «mi tocca correre?», «che mi aspetta?».\n"
         "- leggi_mail: posta, messaggi, «mi ha scritto qualcuno?», «cosa voleva Anna?», che cosa dice una mail.\n"
+        "- prepara_email: se chiede di scrivere, rispondere o inviare una mail, prepara destinatario, oggetto e testo usando solo i dati detti. JARVIS mostrerà la bozza e chiederà conferma esplicita.\n"
         "- proponi_evento: quando chiede di aggiungere/segna/fissa un evento oppure dichiara un impegno futuro personale da mettere in calendario (per esempio «dopodomani devo consegnare un pacco alle poste»). Anche una fascia futura concreta detta in forma abbreviata (per esempio «tra 3 giorni dalle 9 per un'ora») va trattata come richiesta di evento: chiedi solo il titolo mancante. Non chiamarlo per ipotesi o desideri vaghi. Se l'utente sta completando un evento, interpreta la risposta come dettagli dello stesso evento e copia tutti i dati già noti.\n"
         "- Se chiede se un appuntamento è già in calendario o se è libero, usa leggi_calendario; se afferma che deve/andrà a fare qualcosa e non lo formula come domanda, usa proponi_evento.\n"
         "- Per proponi_evento non inventare data, ora, durata o titolo: indica solo ciò che è esplicito o inequivocabile e ometti i campi ignoti. Interpreta forme colloquiali come «dopodomani», «tra/fra N giorni», «tra tre settimane», «lunedì prossimo», «il lunedì della prossima settimana», «sabato che viene», «il fine settimana che viene», «alle nove», «alle/dalle 9 di mattina», «verso le 3 del pomeriggio», «dalle 9 alle 10», «per un'oretta», «un paio d'ore», «mezz'ora» e «45 minuti»; normalizza date in YYYY-MM-DD, orari in 24 ore e durate in minuti. Se l'orario è ambiguo o il giorno indicato è un intervallo (per esempio weekend o settimana), non indovinare: chiedi la precisione necessaria.\n"
@@ -387,6 +403,7 @@ class AgendaAgent:
         self.service, self.settings, self.chat, self.cloud_chat = service, settings, chat, cloud_chat
         self._down_until: dict[str, float] = {}  # per modalità: cambiando scelta si riprova subito
         self._pending_event = None
+        self._pending_email = None
 
     def _mode(self) -> str:
         return "cloud" if self.settings["agenda_ai"] == "cloud" and self.cloud_chat else "local"
@@ -400,7 +417,9 @@ class AgendaAgent:
 
     def _direct_read(self, prompt: str) -> bool:
         text = normalize(prompt)
-        if not detect(prompt, self.service.now().date()) or _EVENT_MUTATION.search(text):
+        if (_MAIL_TOPIC.search(text) and _MAIL_COMPOSE.search(text)
+                or not detect(prompt, self.service.now().date())
+                or _EVENT_MUTATION.search(text) or _MAIL_BODY_REQUEST.search(text)):
             return False
         commitment = _PLAN_STATEMENT.search(text) and "?" not in prompt and not _CALENDAR_LOOKUP.search(text)
         return not commitment
@@ -426,8 +445,10 @@ class AgendaAgent:
         has_date = bool(_FUTURE_DATE.search(text))
         has_time = bool(_FUTURE_TIME.search(text))
 
+        if has_mail and _MAIL_COMPOSE.search(text):
+            return True
         if has_mail and not _MAIL_COMPOSE.search(text) and (
-            _MAIL_LOOKUP.search(text) or _COLLOQUIAL_MAIL.search(text)
+            _MAIL_LOOKUP.search(text) or _MAIL_BODY_REQUEST.search(text) or _COLLOQUIAL_MAIL.search(text)
             or re.search(r"\b(mia|mie|miei|mi|ho|hai|qualcuno|nuove?)\b", text)
         ):
             return True
@@ -453,6 +474,8 @@ class AgendaAgent:
             return True
         if _COLLOQUIAL_CALENDAR.search(text):
             return True
+        if len(text.split()) <= 2 and re.fullmatch(r"(oggi|domani|dopodomani|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)", text):
+            return True
         return False
 
     async def warmup(self):
@@ -468,6 +491,34 @@ class AgendaAgent:
 
     async def reply(self, prompt: str, history: list[dict], notify=None):
         """Flusso di testo privato, o None se la frase non riguarda agenda e posta."""
+        if self._pending_email:
+            answer = normalize(prompt).strip()
+            if re.fullmatch(r"(no|no grazie|no non inviare|no non mandare|annulla|annullala|lascia stare|non inviare|non mandare)", answer):
+                self._pending_email = None
+                return self._literal("Va bene, ho scartato la bozza e non ho inviato nulla.")
+            if re.fullmatch(r"(si|si invia|si inviala|si mandala|confermo|confermo invio|procedi|invia|inviala|mandala|manda|spediscila|va bene|ok|okay|ok invia|ok inviala)(?: per favore)?", answer):
+                draft, self._pending_email = self._pending_email, None
+                try:
+                    label = await self.service.send_mail(draft["destinatario"], draft["oggetto"], draft["testo"], draft.get("cc", ""))
+                    return self._literal(f"Email inviata a {draft['destinatario']} con oggetto «{draft['oggetto']}» tramite {label}.")
+                except (SourceError, asyncio.TimeoutError) as exc:
+                    return self._literal(f"Non sono riuscito a inviare l'email: {exc}")
+            if self._direct_read(prompt):
+                self._pending_email = None
+                return self.service.answer(prompt)
+            mode = self._mode()
+            try:
+                calls = await asyncio.wait_for(self.decide(prompt, history, pending_email=self._pending_email), DECIDE_TIMEOUT_S)
+            except Exception as exc:
+                self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
+                print(f"[agenda] modifica bozza email non riuscita ({mode}): {exc!r}")
+                if notify:
+                    notify(MODEL_DOWN[mode])
+                return self._literal(self._pending_email["question"])
+            proposal = next((args for name, args in calls if name == "prepara_email"), None)
+            if proposal is not None:
+                return self._prepare_email(proposal)
+            return self._literal(self._pending_email["question"])
         if self._pending_event:
             pending = self._pending_event
             answer = normalize(prompt).strip()
@@ -490,6 +541,10 @@ class AgendaAgent:
                 proposal = next((args for name, args in calls if name == "proponi_evento"), None)
                 if proposal is not None:
                     return await self._propose_event(proposal)
+                email_proposal = next((args for name, args in calls if name == "prepara_email"), None)
+                if email_proposal is not None:
+                    self._pending_event = None
+                    return self._prepare_email(email_proposal)
                 if calls:
                     self._pending_event = None
                     return self._answer(prompt, history, calls)
@@ -498,6 +553,9 @@ class AgendaAgent:
         if self._direct_read(prompt):
             # Per le richieste che il parser gestisce già bene, evitiamo due passaggi del modello.
             return self.service.answer(prompt)
+        text = normalize(prompt)
+        if _MAIL_TOPIC.search(text) and _MAIL_COMPOSE.search(text) and not getattr(self.service, "writable_mail", lambda: [])():
+            return self._literal("Per inviare email serve collegare Google OAuth con l'ambito gmail.send; gli account IMAP restano in sola lettura.")
         if not self._should_consult(prompt, history):
             return None
         mode = self._mode()
@@ -514,7 +572,39 @@ class AgendaAgent:
         proposal = next((args for name, args in calls if name == "proponi_evento"), None)
         if proposal is not None:
             return await self._propose_event(proposal)
+        email_proposal = next((args for name, args in calls if name == "prepara_email"), None)
+        if email_proposal is not None:
+            return self._prepare_email(email_proposal)
         return self._answer(prompt, history, calls) if calls else None
+
+    def _prepare_email(self, args: dict):
+        previous = self._pending_email or {}
+        draft = {
+            "destinatario": str(args.get("destinatario") or previous.get("destinatario") or "").strip()[:1000],
+            "cc": str(args.get("cc") or previous.get("cc") or "").strip()[:1000],
+            "oggetto": " ".join(str(args.get("oggetto") or previous.get("oggetto") or "").split())[:200],
+            "testo": str(args.get("testo") or previous.get("testo") or "").strip()[:10000],
+        }
+        email_pattern = re.compile(r"^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$")
+        recipients = [part.strip() for part in re.split(r"[,;]", draft["destinatario"]) if part.strip()]
+        recipient_addresses = [address for _, address in getaddresses(recipients)]
+        cc_parts = [part.strip() for part in re.split(r"[,;]", draft["cc"]) if part.strip()]
+        cc_addresses = [address for _, address in getaddresses(cc_parts)]
+        if (not recipient_addresses or any(not email_pattern.fullmatch(address) for address in recipient_addresses)
+                or any(not email_pattern.fullmatch(address) for address in cc_addresses)):
+            draft["question"] = "Qual è l'indirizzo email del destinatario?"
+        elif not draft["oggetto"]:
+            draft["question"] = "Che oggetto vuoi usare?"
+        elif not draft["testo"]:
+            draft["question"] = "Che cosa vuoi scrivere nel messaggio?"
+        else:
+            cc = f"\nCC: {draft['cc']}" if draft["cc"] else ""
+            draft["question"] = (
+                f"Bozza email pronta.\nA: {draft['destinatario']}{cc}\nOggetto: {draft['oggetto']}\n"
+                f"Testo:\n{draft['testo']}\n\nVuoi che la invii? Rispondi sì per confermare oppure no per scartarla."
+            )
+        self._pending_email = draft
+        return self._literal(draft["question"])
 
     async def _literal(self, text: str):
         yield text + "\n"
@@ -594,10 +684,15 @@ class AgendaAgent:
         self._pending_event = item
         return self._literal(item["question"])
 
-    async def decide(self, prompt: str, history: list[dict], pending_event: dict | None = None) -> list[tuple[str, dict]]:
-        messages = [{"role": "system", "content": decide_prompt(self.service.now(), history, pending_event)}, {"role": "user", "content": prompt}]
+    async def decide(self, prompt: str, history: list[dict], pending_event: dict | None = None, pending_email: dict | None = None) -> list[tuple[str, dict]]:
+        messages = [{"role": "system", "content": decide_prompt(self.service.now(), history, pending_event, pending_email)}, {"role": "user", "content": prompt}]
         calls, said = [], ""
-        tools = TOOLS if self.service.writable_calendars() else [t for t in TOOLS if t["function"]["name"] != "proponi_evento"]
+        allowed = {"leggi_mail", "leggi_calendario", "leggi_riepilogo"}
+        if self.service.writable_calendars():
+            allowed.add("proponi_evento")
+        if getattr(self.service, "writable_mail", lambda: [])():
+            allowed.add("prepara_email")
+        tools = [tool for tool in TOOLS if tool["function"]["name"] in allowed]
         async with contextlib.aclosing(self._chat(messages, tools, 0)) as stream:
             async for message in stream:
                 for call in message.get("tool_calls") or []:
@@ -698,7 +793,7 @@ class AgendaAgent:
             head.append("Fra le non lette nessuna corrisponde a quello che cerca l'utente. Quelle presenti:")
             matches, narrowed = summary.recent, False
         shown = sorted(matches, key=lambda m: (not m.important, -m.received.timestamp()))[:MAX_MAILS]
-        bodies = await self._bodies(shown[:MAX_BODIES]) if _yes(args.get("testo")) or narrowed else []
+        bodies = await self._bodies(shown[:MAX_BODIES]) if _yes(args.get("testo")) else []
         lines = []
         for index, item in enumerate(shown):
             when = item.received.astimezone(now.tzinfo)

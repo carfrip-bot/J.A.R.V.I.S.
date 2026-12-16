@@ -14,7 +14,7 @@ KINDS = {
     "imap": (("host", "port", "username", "ssl"), ("password",), True, False),
     "ics": ((), ("url",), False, True),  # l'indirizzo iCal segreto equivale a una password: va cifrato
     "caldav": (("url", "username"), ("password",), False, True),
-    "google": (("client_id",), ("client_secret", "refresh_token"), False, True),
+    "google": (("client_id",), ("client_secret", "refresh_token"), True, True),
     "microsoft": (("client_id", "tenant"), ("refresh_token",), True, True),
 }
 MAX_TEXT = 300
@@ -119,7 +119,7 @@ class AccountStore:
             raise AccountError("Il tipo di un account non si può cambiare.")
         item = existing or {"id": secrets.token_hex(4), "kind": kind, "enabled": True}
         label = str(data.get("label", item.get("label", ""))).strip()[:60]
-        item["label"] = label or {"imap": "Posta", "ics": "Calendario", "caldav": "Calendario", "google": "Google Calendar", "microsoft": "Microsoft"}[kind]
+        item["label"] = label or {"imap": "Posta", "ics": "Calendario", "caldav": "Calendario", "google": "Google Calendar e Gmail", "microsoft": "Microsoft"}[kind]
         if "enabled" in data:
             item["enabled"] = bool(data["enabled"])
         for field in plain:

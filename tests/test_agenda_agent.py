@@ -9,7 +9,6 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from jarvis import llm, server
-from jarvis.agenda import agent as agent_module
 from jarvis.agenda import sources
 from jarvis.agenda.agent import AgendaAgent, annotate_dates, free_slots, period
 from jarvis.agenda.mailtext import message_text, tidy
@@ -138,7 +137,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_requests_go_to_the_chosen_model_and_stop_the_local_one(self):
         agent, chat = self.make([say("NO"), say(", non serve")])
         self.assertIsNone(await agent.reply("come si fa la carbonara?", []))
-        self.assertEqual(chat.closed_early, 1)
+        self.assertEqual(chat.requests, [])  # le richieste generiche saltano il router agenda aggiuntivo
 
     async def test_free_question_reads_the_calendar_and_answers_without_tools(self):
         agent, chat = self.make(
@@ -158,12 +157,26 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         box = Box({"1": "Preventivo di 1450 euro."})
         mails = [MailItem("Marco Rossi", "Preventivo", at(13, 18), True, ref="1", origin=box),
                  MailItem("Anna", "Cena", at(13, 9), False, ref="2", origin=box)]
-        agent, chat = self.make([call("leggi_mail", mittente="marco")], [say("Chiede 1450 euro.")], mails=mails)
+        agent, chat = self.make([call("leggi_mail", mittente="marco", testo=True)], [say("Chiede 1450 euro.")], mails=mails)
         await drain(await agent.reply("cosa voleva Marco?", []))
         data = chat.requests[1][0][1]["content"]
         self.assertEqual(box.asked, ["1"])
         self.assertIn("1450 euro", data)
         self.assertNotIn("Cena", data)
+
+    async def test_known_mail_overview_uses_the_parser_without_an_extra_model_call(self):
+        agent, chat = self.make(mails=[MailItem("Anna", "Cena", at(13, 9), True)])
+        answer = await drain(await agent.reply("controlla la posta", []))
+        self.assertIn("Cena", answer)
+        self.assertEqual(chat.requests, [])
+
+    async def test_explicit_mail_body_request_uses_the_mail_reader(self):
+        box = Box({"1": "La riunione è stata spostata alle 15."})
+        mail = MailItem("Anna", "Riunione", at(13, 9), True, ref="1", origin=box)
+        agent, chat = self.make([call("leggi_mail", mittente="anna", testo=True)], [say("È alle 15.")], mails=[mail])
+        answer = await drain(await agent.reply("cosa dice la mail di Anna?", []))
+        self.assertIn("È alle 15", answer)
+        self.assertEqual(box.asked, ["1"])
 
     async def test_overview_of_the_mail_does_not_open_messages(self):
         box = Box({})
@@ -171,14 +184,31 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await drain(await agent.reply("novità?", []))
         self.assertEqual(box.asked, [])
 
+    async def test_email_is_shown_and_sent_only_after_explicit_confirmation(self):
+        agent, chat = self.make([call("prepara_email", destinatario="luca@example.com", oggetto="Riunione", testo="Confermo la riunione di domani.")])
+        agent.service.writable_mail = lambda: [object()]
+        sent = []
+
+        async def send_mail(*args):
+            sent.append(args)
+            return "Google"
+
+        agent.service.send_mail = send_mail
+        preview = await drain(await agent.reply("scrivimi una mail a luca@example.com per confermare la riunione di domani", []))
+        self.assertIn("Vuoi che la invii?", preview)
+        self.assertEqual(sent, [])
+        result = await drain(await agent.reply("sì, inviala", []))
+        self.assertIn("Email inviata", result)
+        self.assertEqual(sent, [("luca@example.com", "Riunione", "Confermo la riunione di domani.", "")])
+
     async def test_summary_tool_reads_calendar_of_today_and_mail(self):
         agent, chat = self.make([call("leggi_riepilogo")], [say("Ecco.")], events=[Event("Dentista", at(14, 18), at(14, 19)), Event("Gita", at(16, 9), at(16, 10))],
                                 mails=[MailItem("Anna", "Cena", at(13, 9), True)])
-        await drain(await agent.reply("com'è la mia giornata?", []))
-        data = chat.requests[1][0][1]["content"]
+        data = await drain(await agent.reply("com'è la mia giornata?", []))
         self.assertIn("Dentista", data)
         self.assertIn("Cena", data)
         self.assertNotIn("Gita", data)
+        self.assertEqual(chat.requests, [])  # il parser locale prepara già il riepilogo di oggi
 
     async def test_search_without_results_still_shows_when_the_day_is_free(self):
         agent, chat = self.make([call("leggi_calendario", da="2026-12-17", cerca="palestra")], [say("Sì.")], events=[Event("Riunione", at(17, 15), at(17, 16))])
@@ -192,10 +222,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         notices = []
         first = await drain(await agent.reply("che impegni ho oggi", [], notices.append))
         self.assertIn("Dentista", first)
-        self.assertEqual(notices, [agent_module.MODEL_DOWN["local"]])
+        self.assertEqual(notices, [])
         self.assertIsNone(await agent.reply("raccontami una storia", [], notices.append))
-        self.assertEqual(len(chat.requests), 1)  # non si ritenta a ogni frase
-        self.assertEqual(len(notices), 1)
+        self.assertEqual(len(chat.requests), 0)  # il parser e il filtro locale evitano il modello aggiuntivo
+        self.assertEqual(len(notices), 0)
 
     async def test_without_accounts_the_model_is_not_used(self):
         agent, chat = self.make(accounts=False)

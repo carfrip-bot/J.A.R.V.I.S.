@@ -28,20 +28,34 @@ class Response:
 
 
 class Http:
+    def __init__(self):
+        self._session = None
+
+    def _client(self):
+        import aiohttp
+
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None))
+        return self._session
+
     async def request(self, method: str, url: str, *, headers=None, data=None, json_body=None, auth=None, timeout: float = 15) -> Response:
         import aiohttp
 
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-                async with session.request(
-                    method, url, headers=headers, data=data, json=json_body,
-                    auth=aiohttp.BasicAuth(*auth) if auth else None,
-                ) as response:
-                    body = bytearray()
-                    async for chunk in response.content.iter_chunked(65536):
-                        body += chunk
-                        if len(body) > MAX_BYTES:
-                            raise SourceError("La risposta del server è troppo grande.")
-                    return Response(response.status, dict(response.headers), bytes(body))
+            async with self._client().request(
+                method, url, headers=headers, data=data, json=json_body,
+                auth=aiohttp.BasicAuth(*auth) if auth else None,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response:
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    body += chunk
+                    if len(body) > MAX_BYTES:
+                        raise SourceError("La risposta del server è troppo grande.")
+                return Response(response.status, dict(response.headers), bytes(body))
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise SourceError(f"Connessione non riuscita ({type(exc).__name__}).") from exc
+
+    async def close(self):
+        if self._session is not None and not self._session.closed:
+            await self._session.close()

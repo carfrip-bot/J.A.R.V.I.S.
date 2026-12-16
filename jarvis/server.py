@@ -393,16 +393,16 @@ async def connect_google(request: web.Request):
     account_id = request.match_info["id"]
     account = state.accounts.get(account_id)
     if account is None or account["kind"] != "google":
-        return web.json_response({"ok": False, "message": "Account Google Calendar non trovato."}, status=404)
+        return web.json_response({"ok": False, "message": "Account Google OAuth non trovato."}, status=404)
     if account_id in state.google_flows and not state.google_flows[account_id].done():
         return web.json_response({"ok": False, "message": "Il collegamento Google è già in corso: completa la finestra del browser."})
 
     async def authorize():
         try:
             await state.agenda.google_finish(account_id)
-            message = "Account Google Calendar collegato."
+            message = "Account Google collegato a Gmail e Calendar."
         except Exception as exc:
-            message = f"Collegamento Google Calendar non riuscito: {exc}"
+            message = f"Collegamento Google non riuscito: {exc}"
         finally:
             state.google_flows.pop(account_id, None)
         await state.broadcast({"type": "notice", "message": message})
@@ -411,7 +411,7 @@ async def connect_google(request: web.Request):
     task = state.google_flows[account_id] = asyncio.create_task(authorize())
     state.tasks.add(task)
     task.add_done_callback(state.tasks.discard)
-    return web.json_response({"ok": True, "message": "Si aprirà il browser per autorizzare Google Calendar."})
+    return web.json_response({"ok": True, "message": "Si aprirà il browser per autorizzare Gmail e Calendar."})
 
 
 async def get_memory(request: web.Request):
@@ -490,6 +490,7 @@ async def background(app: web.Application):
     await state.cancel_turn()
     for task in tasks:
         task.cancel()
+    await state.agenda.close()
     await state.tts.close()
     state.wake.close()
 

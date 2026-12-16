@@ -188,7 +188,7 @@ def detect(text: str, today: date) -> Intent | None:
         t,
         r"\b(controll\w*|guard\w*|legg\w*|mostr\w*|dimmi|riepilog\w*|riassum\w*|verific\w*|cerc\w*|trov\w*|import\w*|important\w*|nuov\w*|ultim\w*|non lett\w*|da leggere|ricevut\w*|arrivat\w*|in arriv\w*|urgenti?|quante|c e|ci sono|ho|hanno scritto|mi hanno scritto|che mail|quali mail)\b"
     )
-    compose = _has(t, r"\b(scrivi|scrivere|invia|inviare|manda|mandare|componi|comporre|redigi)\b")
+    compose = _has(t, r"\b(scrivi|scrivimi|scrivere|scriva|invia|inviare|inviami|inviarla|manda|mandare|mandami|mandala|componi|comporre|redigi|redigere|rispondi|rispondere)\b")
     if mail_terms and mail_action and not compose:
         return Intent("mail")
     if _has(t, r"\b(hanno scritto|mi ha scritto|mi hanno scritto|e arrivata posta|sono arrivate mail|ho ricevuto una mail)\b") and not compose:

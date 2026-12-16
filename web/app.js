@@ -647,7 +647,7 @@ async function saveSettings() {
 }
 
 // ---------------- account di posta e calendario (salvati subito, non con «Salva»)
-const KIND_NAMES = { imap: "Posta IMAP", ics: "Calendario iCal", caldav: "Calendario CalDAV", google: "Google Calendar OAuth", microsoft: "Microsoft (posta e calendario)" };
+const KIND_NAMES = { imap: "Posta IMAP", ics: "Calendario iCal", caldav: "Calendario CalDAV", google: "Google OAuth (Gmail e Calendar)", microsoft: "Microsoft (posta e calendario)" };
 const PRESETS = {
   imap: {
     gmail: { label: "Gmail", host: "imap.gmail.com", help: "Gmail: serve una «password per le app» (Account Google → Sicurezza → Verifica in due passaggi → Password per le app). La password normale non funziona." },
@@ -666,7 +666,7 @@ const KIND_HELP = {
   imap: "Sola lettura: JARVIS non scrive, non cancella e non segna le mail come lette. Outlook/Hotmail non accettano più la password: per loro scegli «Microsoft».",
   ics: "Google Calendar: impostazioni del calendario → «Indirizzo segreto in formato iCal». Outlook.com: Calendario → Condividi → Pubblica → link ICS (si aggiorna con ritardo). Chi ha l'indirizzo vede il calendario.",
   caldav: "Per Google usa invece l'indirizzo iCal: CalDAV con password non è più accettato.",
-  google: "Seleziona il file JSON OAuth di tipo App desktop scaricato da Google Cloud. JARVIS conserva client secret e token cifrati; poi premi «Collega» e autorizza il tuo account nel browser.",
+  google: "Seleziona il file JSON OAuth di tipo App desktop. Attiva Gmail API e Google Calendar API e autorizza gli ambiti gmail.readonly, gmail.send e quelli Calendar. JARVIS conserva client secret e token cifrati. Dopo aver aggiunto gli ambiti, premi «Ricollega» per concederli.",
   microsoft: "Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova (account in qualsiasi directory e personali; Autenticazione: «Consenti flussi per client pubblici» = Sì; Autorizzazioni API delegate: Mail.Read, Calendars.ReadWrite). Copia qui l'ID applicazione, salva e premi «Collega».",
 };
 const accountDialog = $("#account-dialog");

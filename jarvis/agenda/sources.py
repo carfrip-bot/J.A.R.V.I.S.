@@ -7,6 +7,8 @@ microsoft  posta e calendario Outlook/Microsoft 365 tramite Microsoft Graph (Mic
 """
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import email
 import imaplib
@@ -18,6 +20,9 @@ import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import date, datetime, time as clock_time, timedelta, timezone
+from email.header import decode_header, make_header
+from email.message import EmailMessage
+from email.policy import SMTP as smtp_policy
 from email.policy import default as email_policy
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from urllib.parse import quote, urlencode, urljoin
@@ -321,10 +326,13 @@ class CalDAVSource:
 
 # ------------------------------------------------------------------------------------------------ Google Calendar
 GOOGLE_API = "https://www.googleapis.com/calendar/v3"
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_SCOPES = (
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
 )
 
 
@@ -347,7 +355,7 @@ class GoogleAuth:
             if self._access and time.monotonic() < self._expires - 60:
                 return self._access
             if not self.refresh_token:
-                raise SourceError("Google Calendar non è ancora collegato: premi «Collega» nelle impostazioni.")
+                raise SourceError("L'account Google non è ancora collegato: premi «Collega» nelle impostazioni.")
             response = await self.http.request("POST", GOOGLE_TOKEN, data={
                 "client_id": self.client_id, "client_secret": self.client_secret,
                 "refresh_token": self.refresh_token, "grant_type": "refresh_token",
@@ -367,7 +375,7 @@ class GoogleAuth:
 
 
 class GoogleSource:
-    has_mail, has_calendar = False, True
+    has_mail, has_calendar = True, True
 
     def __init__(self, http, label: str, auth: GoogleAuth, tz):
         self.http, self.label, self.auth, self.tz = http, label, auth, tz
@@ -383,6 +391,102 @@ class GoogleSource:
         if response.status >= 400:
             raise SourceError(f"Google Calendar ha risposto con l'errore {response.status}.")
         return _google_json(response)
+
+    async def _gmail_get(self, path: str, params: dict) -> dict:
+        token = await self.auth.token()
+        url = f"{GMAIL_API}{path}?{urlencode(params, doseq=True, quote_via=quote, safe='$,/:')}"
+        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}"})
+        if response.status in (401, 403):
+            raise SourceError("Google ha rifiutato l'accesso a Gmail: verifica Gmail API e gli ambiti gmail.readonly/gmail.send, poi premi «Ricollega».")
+        if response.status >= 400:
+            raise SourceError(f"Gmail ha risposto con l'errore {response.status}.")
+        return _google_json(response)
+
+    @staticmethod
+    def _mail_headers(data: dict) -> dict[str, str]:
+        found = {}
+        for item in (data.get("payload") or {}).get("headers", []):
+            name = str(item.get("name", "")).lower()
+            if name:
+                try:
+                    found[name] = str(make_header(decode_header(str(item.get("value", "")))))
+                except (LookupError, UnicodeError, ValueError):
+                    found[name] = str(item.get("value", ""))
+        return found
+
+    async def mail(self, since: datetime, vips) -> MailSummary:
+        # Gmail search runs server-side; only unread Inbox messages in the requested date range are fetched.
+        query = f"in:inbox is:unread after:{(since - timedelta(days=1)).strftime('%Y/%m/%d')}"
+        listing = await self._gmail_get("/users/me/messages", {"q": query, "maxResults": MAX_MESSAGES})
+        refs = [row.get("id") for row in listing.get("messages", []) if row.get("id")]
+        limit = asyncio.Semaphore(8)
+
+        async def metadata(ref):
+            async with limit:
+                data = await self._gmail_get(f"/users/me/messages/{quote(ref, safe='')}", {
+                    "format": "metadata",
+                    "metadataHeaders": ["From", "To", "Subject", "Date", "Importance", "X-Priority", "List-Unsubscribe", "Precedence", "Auto-Submitted", "In-Reply-To"],
+                })
+            headers = self._mail_headers(data)
+            name, address = parseaddr(headers.get("from", ""))
+            subject = " ".join((headers.get("subject") or "").split()) or "(senza oggetto)"
+            labels = set(data.get("labelIds") or [])
+            high = "IMPORTANT" in labels or headers.get("importance", "").lower() == "high" or headers.get("x-priority", "")[:1] in ("1", "2")
+            bulk = bool(headers.get("list-unsubscribe")) or headers.get("precedence", "").lower() in ("bulk", "list", "junk") or headers.get("auto-submitted", "no").lower() not in ("", "no")
+            score = score_mail(
+                name=name, address=address, flagged="STARRED" in labels, high=high, bulk=bulk,
+                reply=bool(headers.get("in-reply-to")), vips=vips,
+            )
+            try:
+                received = datetime.fromtimestamp(int(data.get("internalDate", "0")) / 1000, timezone.utc)
+            except (TypeError, ValueError, OSError):
+                try:
+                    received = parsedate_to_datetime(headers.get("date", ""))
+                    if received.tzinfo is None:
+                        received = received.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError, OverflowError):
+                    received = datetime.now(timezone.utc)
+            return MailItem(name or address or "mittente sconosciuto", subject, received,
+                            score >= MIN_IMPORTANT_SCORE, score, self.label, ref, self)
+
+        results = await asyncio.gather(*(metadata(ref) for ref in refs), return_exceptions=True)
+        found = []
+        for result in results:
+            if isinstance(result, BaseException):
+                # The user may delete a message between list and metadata retrieval; skip that race only.
+                if isinstance(result, SourceError) and "404" in str(result):
+                    continue
+                raise result
+            found.append(result)
+        return _summary(found, since)
+
+    async def body(self, ref: str) -> str:
+        data = await self._gmail_get(f"/users/me/messages/{quote(ref, safe='')}", {"format": "raw"})
+        raw = str(data.get("raw") or "")
+        try:
+            decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        except (ValueError, binascii.Error):
+            return "(testo non leggibile)"
+        return message_text(decoded)
+
+    async def send_mail(self, to: str, subject: str, body: str, cc: str = "") -> str:
+        message = EmailMessage()
+        message["To"] = to
+        if cc:
+            message["Cc"] = cc
+        message["Subject"] = subject
+        message.set_content(body)
+        raw = base64.urlsafe_b64encode(message.as_bytes(policy=smtp_policy)).decode("ascii").rstrip("=")
+        token = await self.auth.token()
+        response = await self.http.request(
+            "POST", f"{GMAIL_API}/users/me/messages/send", json_body={"raw": raw},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if response.status in (401, 403):
+            raise SourceError("Google ha rifiutato l'invio Gmail: verifica l'ambito gmail.send e premi «Ricollega».")
+        if response.status >= 400:
+            raise SourceError(f"Gmail non ha inviato il messaggio (HTTP {response.status}).")
+        return self.label
 
     async def calendars(self) -> list[dict]:
         if self._calendar_cache is not None and time.monotonic() < self._calendar_cache_until:
@@ -466,7 +570,9 @@ class GoogleSource:
         now = datetime.now(tz)
         calendars = await self.calendars()
         count = len(await self.events(now, now + timedelta(days=7)))
-        return f"Collegato: {len(calendars)} calendari, {count} eventi nei prossimi 7 giorni."
+        profile = await self._gmail_get("/users/me/profile", {})
+        address = str(profile.get("emailAddress") or "Gmail")
+        return f"Collegato: {len(calendars)} calendari, {count} eventi nei prossimi 7 giorni e Gmail attivo per {address}."
 
 
 # ----------------------------------------------------------------------------------------------- Microsoft Graph

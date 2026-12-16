@@ -143,17 +143,18 @@ Le regole sono in `jarvis_parser_aliases.json` e si azzerano eliminando quel fil
 - Se il modello scelto non risponde restano solo le frasi più comuni nel parser, riconosciute senza modello.
 - Un modello può sbagliare, soprattutto quelli piccoli. Per le cose che contano controlla il calendario o la mail.
 
-Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). La posta resta in **sola lettura**:
-JARVIS non scrive, non cancella e non segna le mail come lette. Può aggiungere eventi ai calendari CalDAV, Google Calendar OAuth
-e Microsoft quando gli racconti un impegno futuro o chiedi di inserirlo. Se mancano titolo, giorno, orario o durata, te li chiede
-uno alla volta e salva l'evento appena sono chiari; gli indirizzi iCal restano in sola lettura.
+Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). IMAP resta in **sola lettura**;
+Google OAuth può leggere e inviare Gmail e creare eventi Calendar. Prima di inviare, JARVIS mostra destinatario, oggetto e testo
+e aspetta una conferma esplicita. Può aggiungere eventi ai calendari CalDAV, Google Calendar OAuth e Microsoft quando gli racconti
+un impegno futuro o chiedi di inserirlo. Se mancano titolo, giorno, orario o durata, te li chiede uno alla volta; gli indirizzi
+iCal restano in sola lettura.
 
 | Tipo | Per | Credenziali |
 |---|---|---|
 | IMAP | posta di Gmail, iCloud, Fastmail, Yahoo, Aruba, Zoho e di qualsiasi casella | utente + password per le app |
 | Indirizzo iCal | Google Calendar (indirizzo segreto), Outlook.com (calendario pubblicato), qualsiasi `.ics` | solo l'indirizzo |
 | CalDAV | iCloud, Fastmail, Nextcloud, Synology | utente + password per le app |
-| Google Calendar OAuth | Google Calendar (lettura e creazione eventi) | file JSON OAuth di un'app desktop |
+| Google OAuth | Gmail (lettura e invio) e Google Calendar (lettura e creazione eventi) | file JSON OAuth di un'app desktop |
 | Microsoft | Outlook.com, Hotmail, Microsoft 365: posta e calendario | app gratuita su Entra + collegamento con codice |
 
 - **Microsoft**: si passa da Microsoft Graph. Serve un'app gratuita su entra.microsoft.com → Registrazioni app → Nuova registrazione
@@ -161,14 +162,17 @@ uno alla volta e salva l'evento appena sono chiari; gli indirizzi iCal restano i
   = Sì, e Autorizzazioni API (delegate) `Mail.Read` e `Calendars.ReadWrite`. Si copia l'ID applicazione in JARVIS, si preme
   «Collega» e si conferma su microsoft.com/devicelogin con il codice mostrato. Alcune organizzazioni richiedono
   l'approvazione dell'amministratore.
-- **Google**: la posta di un Gmail personale si legge con IMAP e una «password per le app» (serve la verifica in due passaggi;
-  gli account di lavoro possono avere le password per le app disattivate dall'amministratore). Per il calendario puoi usare
-  l'indirizzo segreto iCal in sola lettura oppure OAuth (consigliato), in questo modo:
+- **Google**: puoi leggere Gmail via IMAP con una «password per le app» (serve la verifica in due passaggi) oppure usare Google OAuth
+  per leggere e inviare. OAuth consente anche di creare eventi in Calendar:
   - Crea un progetto Personal da qui: https://console.cloud.google.com/auth/overview/personal
-  - Abilita Google Calendar API nel progetto
+  - Abilita Gmail API e Google Calendar API nel progetto
+  - Nella schermata di accesso ai dati aggiungi `https://www.googleapis.com/auth/gmail.readonly`,
+    `https://www.googleapis.com/auth/gmail.send`, `https://www.googleapis.com/auth/calendar.events` e
+    `https://www.googleapis.com/auth/calendar.calendarlist.readonly`
   - Crea un client OAuth di tipo **App desktop** in Personal mode e scarica il JSON
   - Avvia JARVIS e seleziona il JSON appena scaricato in Impostazioni → Posta e calendario, quindi premi «Collega».
-    JARVIS apre il browser per autorizzare il tuo account; client secret e token vengono cifrati in `jarvis_accounts.json`.
+    Se hai già collegato Calendar, premi «Ricollega» per concedere anche gli ambiti Gmail. JARVIS apre il browser per autorizzare
+    il tuo account; client secret e token vengono cifrati in `jarvis_accounts.json`.
 - Gli indirizzi iCal sono riservati (chi li ha vede il calendario) e, come password e token, sono **cifrati** con la stessa
   chiave maestra delle chiavi API, in `jarvis_accounts.json`.
 - Un account che non risponde viene segnalato a voce e non nasconde gli altri; se falliscono tutti i calendari JARVIS non dice
