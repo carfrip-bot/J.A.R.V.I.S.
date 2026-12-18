@@ -128,6 +128,7 @@ class GoogleGmailTests(unittest.IsolatedAsyncioTestCase):
     async def test_unread_mail_body_and_confirmed_send_api_payload(self):
         raw = b"From: Anna <anna@example.com>\r\nTo: me@example.com\r\nSubject: Preventivo\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nImporto 42 euro.\r\n"
         encoded = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        encoded_text = base64.urlsafe_b64encode("Importo 42 euro.\r\n".encode()).decode().rstrip("=")
 
         class Http(FakeHttp):
             async def request(self, method, url, **kwargs):
@@ -145,8 +146,11 @@ class GoogleGmailTests(unittest.IsolatedAsyncioTestCase):
                         {"name": "List-Unsubscribe", "value": "<mailto:unsubscribe@shop.example>"},
                     ]}}
                     return Response(200, {}, json.dumps(data).encode())
-                if method == "GET" and url.endswith("/m1?format=raw"):
-                    return Response(200, {}, json.dumps({"raw": encoded}).encode())
+                if method == "GET" and "/m1?format=full" in url:
+                    return Response(200, {}, json.dumps({"payload": {"mimeType": "multipart/mixed", "parts": [
+                        {"mimeType": "text/plain", "headers": [{"name": "Content-Type", "value": "text/plain; charset=utf-8"}], "body": {"data": encoded_text}},
+                        {"mimeType": "application/pdf", "filename": "preventivo.pdf", "body": {"attachmentId": "a1", "size": 9000000}},
+                    ]}}).encode())
                 if method == "POST" and url.endswith("/users/me/messages/send"):
                     self.sent = kwargs["json_body"]
                     return Response(200, {}, b'{"id":"sent-1"}')

@@ -7,9 +7,32 @@ from zoneinfo import ZoneInfo
 from jarvis.agenda.briefing import render_calendar, render_mail, spoken_time
 from jarvis.agenda.ical import parse_events
 from jarvis.agenda.intent import Intent, detect
+from jarvis.agenda import intent
+import tempfile
+from pathlib import Path
+from unittest import mock
 from jarvis.agenda.models import Event, MailItem
 
 ROME = ZoneInfo("Europe/Rome")
+
+
+# I test non devono toccare gli alias veri del parser (jarvis_parser_aliases.json): prima li riempivano di frasi di prova
+# e il risultato dipendeva da quante volte la suite era già stata eseguita.
+_alias_dir = _alias_patch = None
+
+
+def setUpModule():
+    global _alias_dir, _alias_patch
+    _alias_dir = tempfile.TemporaryDirectory()
+    _alias_patch = mock.patch.object(intent, "PARSER_ALIASES_FILE", Path(_alias_dir.name) / "aliases.json")
+    _alias_patch.start()
+    intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
+
+
+def tearDownModule():
+    _alias_patch.stop()
+    _alias_dir.cleanup()
+    intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
 WEDNESDAY = date(2026, 12, 9)
 
 

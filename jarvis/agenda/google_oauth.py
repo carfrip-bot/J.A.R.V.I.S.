@@ -2,6 +2,8 @@
 
 from .sources import GOOGLE_SCOPES
 
+GOOGLE_CONSENT_TIMEOUT_S = 300  # senza limite il thread restava in attesa per sempre se la scheda veniva chiusa
+
 
 def google_desktop_authorize(client_id: str, client_secret: str) -> str:
     """Apre il consenso Google nel browser e restituisce il refresh token."""
@@ -20,8 +22,12 @@ def google_desktop_authorize(client_id: str, client_secret: str) -> str:
         }
     }
     flow = InstalledAppFlow.from_client_config(client_config, scopes=GOOGLE_SCOPES)
-    credentials = flow.run_local_server(
-        host="127.0.0.1", port=0, open_browser=True,
-        access_type="offline", prompt="consent",
-    )
+    try:
+        credentials = flow.run_local_server(
+            host="127.0.0.1", port=0, open_browser=True, timeout_seconds=GOOGLE_CONSENT_TIMEOUT_S,
+            authorization_prompt_message="", success_message="JARVIS è collegato a Google: puoi chiudere questa scheda.",
+            access_type="offline", prompt="consent",
+        )
+    except Exception as exc:  # scaduto o annullato: la libreria in quel caso solleva errori poco chiari
+        raise RuntimeError("Collegamento Google non completato: tempo scaduto o consenso annullato. Riprova con «Ricollega».") from exc
     return credentials.refresh_token or ""

@@ -9,7 +9,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from jarvis import llm, server
-from jarvis.agenda import sources
+from jarvis.agenda import intent, sources
 from jarvis.agenda.agent import AgendaAgent, annotate_dates, free_slots, period
 from jarvis.agenda.mailtext import message_text, tidy
 from jarvis.agenda.models import Event, MailItem, MailSummary
@@ -23,6 +23,25 @@ NOW = datetime(2026, 12, 14, 10, 0, tzinfo=ROME)  # lunedì
 TODAY = NOW.date()
 
 
+# I test non devono toccare gli alias veri del parser (jarvis_parser_aliases.json): prima li riempivano di frasi di prova
+# e il risultato dipendeva da quante volte la suite era già stata eseguita.
+_alias_dir = _alias_patch = None
+
+
+def setUpModule():
+    global _alias_dir, _alias_patch
+    _alias_dir = tempfile.TemporaryDirectory()
+    _alias_patch = mock.patch.object(intent, "PARSER_ALIASES_FILE", Path(_alias_dir.name) / "aliases.json")
+    _alias_patch.start()
+    intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
+
+
+def tearDownModule():
+    _alias_patch.stop()
+    _alias_dir.cleanup()
+    intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
+
+
 def at(day, hour, minute=0):
     return datetime(2026, 12, day, hour, minute, tzinfo=ROME)
 
@@ -34,6 +53,11 @@ def temp_settings(case):
     path.write_text("{}", encoding="utf-8")
     settings = Settings(path, key_path=Path(folder.name) / "master.key")
     settings.update({"timezone": "Europe/Rome"}, save=False)
+    # Alias del parser nuovi per ogni test: quello che un test fa imparare non deve cambiare il percorso di un altro.
+    patcher = mock.patch.object(intent, "PARSER_ALIASES_FILE", Path(folder.name) / "aliases.json")
+    patcher.start()
+    case.addCleanup(patcher.stop)
+    intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
     return settings, Path(folder.name)
 
 
@@ -140,16 +164,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat.requests, [])  # le richieste generiche saltano il router agenda aggiuntivo
 
     async def test_free_question_reads_the_calendar_and_answers_without_tools(self):
+        # Giorno preciso nella frase: le date le calcola il codice, il modello interviene una volta sola (a formulare).
         agent, chat = self.make(
-            [call("leggi_calendario", da="2026-12-17", a="2026-12-17")], [say("Sì, "), say("dopo le 16.")],
+            [say("Sì, "), say("dopo le 16.")],
             events=[Event("Riunione fornitori", at(17, 15), at(17, 16))],
         )
         history = [{"role": "user", "content": "x", "private": "e mercoledì?"}]
         answer = await drain(await agent.reply("giovedì ce la faccio ad andare in palestra?", history))
         self.assertEqual(answer.strip(), "Sì, dopo le 16.")
-        self.assertIn("e mercoledì?", chat.requests[0][0][0]["content"])  # il seguito si capisce dalla conversazione
-        request, tools = chat.requests[1]
+        self.assertEqual(len(chat.requests), 1)  # niente scelta preliminare: una chiamata invece di due
+        request, tools = chat.requests[0]
         self.assertIsNone(tools)  # chi legge il contenuto non ha strumenti
+        self.assertIn("e mercoledì?", request[1]["content"])  # il seguito si capisce dalla conversazione
         self.assertIn("Riunione fornitori", request[1]["content"])
         self.assertIn("dalle 16:00 alle 22:00", request[1]["content"])
 
@@ -197,7 +223,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         preview = await drain(await agent.reply("scrivimi una mail a luca@example.com per confermare la riunione di domani", []))
         self.assertIn("Vuoi che la invii?", preview)
         self.assertEqual(sent, [])
-        result = await drain(await agent.reply("sì, inviala", []))
+        shown = [{"role": "user", "content": "x", "private": "scrivimi una mail"}, {"role": "assistant", "content": "nota", "private": preview}]
+        result = await drain(await agent.reply("sì, inviala", shown))  # la bozza è l'ultima cosa mostrata
         self.assertIn("Email inviata", result)
         self.assertEqual(sent, [("luca@example.com", "Riunione", "Confermo la riunione di domani.", "")])
 
@@ -212,7 +239,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_search_without_results_still_shows_when_the_day_is_free(self):
         agent, chat = self.make([call("leggi_calendario", da="2026-12-17", cerca="palestra")], [say("Sì.")], events=[Event("Riunione", at(17, 15), at(17, 16))])
-        await drain(await agent.reply("ce la faccio ad andare in palestra giovedì?", []))
+        await drain(await agent.reply("ho già la palestra in calendario?", []))  # senza giorno: la ricerca la imposta il modello
         data = chat.requests[1][0][1]["content"]
         self.assertIn("«palestra» non è fra gli impegni già presi", data)
         self.assertIn("dalle 16:00 alle 22:00", data)

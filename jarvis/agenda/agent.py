@@ -16,11 +16,13 @@ from email.utils import getaddresses
 from ..config import JARVIS_PERSONA
 from ..llm import ollama_messages
 from .briefing import MONTHS, WEEKDAYS, day_name, render_calendar, render_mail
-from .intent import Intent, detect, learn_alias, normalize
+from .intent import KNOWLEDGE, MUTATION, REQUEST, Intent, day_span, detect, learn_alias, normalize
 from .models import Event, SourceError
 from .service import FAILED, NO_CALENDAR, NO_MAIL, SOURCE_TIMEOUT_S
 
 DECIDE_TIMEOUT_S = 30  # la prima richiesta può dover caricare il modello
+PENDING_TTL_S = 300  # bozze di mail ed eventi in sospeso: dopo cinque minuti senza risposta si scartano
+FOLLOWUP_WINDOW_S = 300  # un «e domani?» è un seguito solo se arriva poco dopo una risposta su agenda o posta
 RETRY_AFTER_S = 120  # dopo un guasto non si ritenta a ogni frase
 MAX_SPAN_DAYS = 92  # periodo più lungo leggibile in una volta, e quanto avanti si cerca un impegno per nome
 MAX_DETAILED_DAYS = 7  # fino a qui giorno per giorno, con le fasce libere
@@ -31,10 +33,24 @@ DAY_STARTS, DAY_ENDS = 8, 22  # ore fra cui ha senso parlare di tempo libero
 _ONLY_PHRASES = "per agenda e posta, per ora, capisco solo le richieste più comuni."
 MODEL_DOWN = {"local": f"Il modello locale non risponde: {_ONLY_PHRASES}", "cloud": f"I modelli cloud non rispondono: {_ONLY_PHRASES}"}
 _DATE = re.compile(rf"\b(\d{{1,2}})(?:\s+({'|'.join(MONTHS)})(?:\s+(\d{{4}}))?|/(\d{{1,2}})/(\d{{4}}))\b", re.I)
-_EVENT_MUTATION = re.compile(r"\b(aggiung\w*|cre\w*|fiss\w*|prenot\w*|inser\w*|spost\w*|modific\w*|cancell\w*|elimin\w*|annull\w*)\b")
+_EVENT_MUTATION = MUTATION  # forme esplicite («metti», «segna», «ricordami»…): in intent.py
 _PLAN_STATEMENT = re.compile(r"\b(devo|dovro|dovrei|ho\s+(?:(?:un|una|l|la|il|lo)\s+)?(?:impegn\w*|appuntament\w*|riunion\w*|visita|colloquio|esame|incontro|lezione|viaggio|cena|pranzo|dentista|medico)|andro|vado|passo|porto|inizio)\b")
 _CALENDAR_LOOKUP = re.compile(r"\b(quando|che|quali|dimmi|mostra|controlla|guarda|libero|libera|impegn\w*|in calendario|cosa ho|quanti)\b")
-_CALENDAR_TOPIC = re.compile(r"\b(calendari\w*|agenda|impegn\w*|appuntament\w*|riunion\w*|event\w*|programma|fasce libere)\b")
+_CALENDAR_TOPIC = re.compile(r"\b(calendari\w*|agenda|impegn\w*|appuntament\w*|riunion\w*|fasce libere)\b")
+# «eventi» e «programma» sono anche cose del mondo (eventi storici, programma in tv): contano solo se sono i suoi.
+_CALENDAR_PERSONAL_TOPIC = re.compile(r"\b(event\w*|programm\w*)\b")
+_PERSONAL = re.compile(r"\b(mio|mia|miei|mie|ho|abbiamo)\b")
+_PERSONAL_WHEN = re.compile(r"\b(?:quando|a che ora)\s+(?:e|sara|ce)\b.*\b(?:mio|mia|miei|mie)\b|\b(?:quando|a che ora)\s+(?:ho|devo)\b")
+_GENERIC_TOPIC = re.compile(r"\b(grazie|ciao|meteo|che tempo|tempo fa|piove|pioggia|barzelletta|come stai|che ore|che ora e|musica|luci|volume|basta|ok|perfetto|bene|ottimo)\b")
+_SUGGESTION = re.compile(r"\b(cosa posso fare|cosa faccio|cosa fare|che fare|dove|idee|consigli\w*|ristorant\w*|film|ricett\w*)\b")
+_NO_LEARN = re.compile(r"\b(liber\w*|tempo|riesc\w*|posso|puoi|ce la|ci sto|ci sta|conviene|vuoto|buco|occupat\w*|mi tocca|prima delle|dopo le|fascia|mattina|pomeriggio|sera)\b")
+# «C'è già il dentista in calendario?» chiede di cercare un impegno per nome: il parser sa solo elencare i giorni.
+_EXISTENCE = re.compile(r"\b(?:gia|ancora)\b.*\b(?:in calendario|in agenda)\b|\b(?:in calendario|in agenda)\b.*\bgia\b|\bc e gia\b")
+# Disponibilità («riesco a passare in banca domani», «c'è spazio nel mio venerdì») e «il mio sabato»: parlano della sua agenda.
+_AVAILABILITY = re.compile(r"\b(riesc\w+|posso|puoi|possiamo|ce la faccio|ce la faro|faccio in tempo|ci sto|ci sta|c e spazio|c e tempo|ho tempo|ho spazio)\b")
+_PERSONAL_DAY = re.compile(r"\b(?:il|la|lo|l|i|le) (?:mio|mia|miei|mie) (?:lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica|giornata|settimana|weekend|pomeriggio|mattina|serata|mese|oggi|domani)\b")
+_SEND_VERB = re.compile(r"\b(invia\w*|inviami|manda\w*|spedisc\w*)\b")
+_RECIPIENT = re.compile(r"\b(?:a|al|alla|allo|ai|agli|ad)\s+\w+")
 _MAIL_TOPIC = re.compile(r"\b(mail|email|e mail|posta|pec|gmail|messagg\w*|inbox)\b")
 _MAIL_LOOKUP = re.compile(
     r"\b(controll\w*|legg\w*|mostr\w*|guard\w*|cerc\w*|trov\w*|riepilog\w*|riassum\w*|"
@@ -43,14 +59,17 @@ _MAIL_LOOKUP = re.compile(
     r"ho ricevuto|mi e arrivat\w*|sono arrivat\w*|posta da leggere|qualcuno mi ha scritto)\b"
 )
 _COLLOQUIAL_MAIL = re.compile(
-    r"\b(chi mi ha scritto|cosa voleva|che voleva|come mi ha risposto|novita|"
+    r"\b(chi mi ha scritto|(?:qualcuno|nessuno) mi (?:ha|hanno) scritto|mi (?:ha|hanno) scritto (?:qualcuno|nessuno)|"
+    r"mi (?:ha|hanno) (?:risposto|mandato|inviato|contattato)|(?:ha|hanno) risposto|chi (?:ha|mi ha) scritto (?:oggi|ieri|stamattina|stamani|stasera|stanotte)|"
+    r"se \w+ mi ha (?:risposto|scritto)|cosa voleva|che voleva|come mi ha risposto|novita|"
     r"cosa mi ha risposto|che mi ha risposto)\b"
 )
 _MAIL_COMPOSE = re.compile(r"\b(scrivi|scrivimi|scrivere|scriva|invia|inviare|inviami|inviarla|manda|mandare|mandami|mandala|componi|comporre|redigi|redigere|rispondi|rispondere)\b")
-_MAIL_BODY_REQUEST = re.compile(r"\b(cosa dice|che dice|di che parla|contenuto|contiene|testo della mail|testo dell email|corpo della mail|cosa c e scritto|che c e scritto|cosa hanno scritto|che hanno scritto|leggi la mail|leggi il messaggio|cosa voleva|che voleva|riassumi)\b")
+_MAIL_BODY_REQUEST = re.compile(r"\b(leggimi|leggi\w* (?:l|la|il|le|i) ?(?:ultim\w*|prim\w*)|ultima mail|ultime mail|ultimo messaggio|cosa dice|che dice|di che parla|contenuto|contiene|testo della mail|testo dell email|corpo della mail|cosa c e scritto|che c e scritto|cosa hanno scritto|che hanno scritto|leggi la mail|leggi il messaggio|cosa voleva|che voleva|riassumi)\b")
 _COLLOQUIAL_CALENDAR = re.compile(
-    r"\b(come sono mess\w*|come sto mess\w*|che mi aspett\w*|cosa mi aspett\w*|"
-    r"sono liber\w*|ce la faccio|mi tocca|ho da fare|ho qualcosa|che programmi ho)\b"
+    r"\b(come sono mess\w*|come sto mess\w*|come e mess\w*|che mi aspett\w*|cosa mi aspett\w*|mi aspett\w*|"
+    r"sono liber\w*|ce la faccio|mi tocca|ho da fare|ho qualcosa|che programmi ho|"
+    r"ho (?:un )?(?:buco|vuoto|momento libero|tempo libero|ora libera))\b"
 )
 _NUMBER_WORD = r"(?:una?|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici)"
 _MONTH_WORD = "|".join(MONTHS)
@@ -73,7 +92,7 @@ _FUTURE_TIME = re.compile(
     rf"per\s+(?:un\w*|due|\d+)\s+(?:orett\w*|ore|ora|minut\w*)|"
     rf"un paio d ore|un orett\w*|mezz ora)\b"
 )
-_FOLLOWUP_START = re.compile(r"^(e|invece|allora|poi|anche|ma|però)\b")
+_FOLLOWUP_START = re.compile(r"^(e|invece|allora|poi|anche|ma|pero)\b")
 _FOLLOWUP_REFERENCE = re.compile(
     r"\b(venerdi|lunedi|martedi|mercoledi|giovedi|sabato|domenica|oggi|domani|dopodomani|"
     r"settimana|mese|anno|mail|email|posta|calendario|agenda|appuntament\w*|"
@@ -164,7 +183,6 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
         )
     return (
         "Decidi se per rispondere alla frase dell'utente bisogna leggere il suo calendario o la sua posta.\n"
-        f"{_today_line(now)}\nProssimi giorni: {days}.\n"
         "- leggi_calendario: impegni, appuntamenti, riunioni, orari, programmi, tempo libero. Anche quando chiede "
         "indirettamente: «sono libero?», «ce la faccio ad andare in palestra?», «mi tocca correre?», «che mi aspetta?».\n"
         "- leggi_mail: posta, messaggi, «mi ha scritto qualcuno?», «cosa voleva Anna?», che cosa dice una mail.\n"
@@ -174,11 +192,12 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
         "- Per proponi_evento non inventare data, ora, durata o titolo: indica solo ciò che è esplicito o inequivocabile e ometti i campi ignoti. Interpreta forme colloquiali come «dopodomani», «tra/fra N giorni», «tra tre settimane», «lunedì prossimo», «il lunedì della prossima settimana», «sabato che viene», «il fine settimana che viene», «alle nove», «alle/dalle 9 di mattina», «verso le 3 del pomeriggio», «dalle 9 alle 10», «per un'oretta», «un paio d'ore», «mezz'ora» e «45 minuti»; normalizza date in YYYY-MM-DD, orari in 24 ore e durate in minuti. Se l'orario è ambiguo o il giorno indicato è un intervallo (per esempio weekend o settimana), non indovinare: chiedi la precisione necessaria.\n"
         "- leggi_riepilogo: solo per un quadro generale («com'è la mia giornata?», «che mi aspetta domani?»), senza distinguere "
         "fra impegni e posta. Per cose urgenti o importanti da sapere usa leggi_mail con testo true.\n"
-        "- Per leggere il calendario, ricava le date dal contesto; un giorno della settimana è il prossimo in elenco. "
+        "- Per leggere il calendario, ricava le date dall'elenco «Prossimi giorni» qui sotto; un giorno della settimana è il prossimo in elenco. "
         "Senza indicazioni di tempo, da oggi a 7 giorni; se cerca un impegno preciso, da oggi a 90 giorni.\n"
         "- Le domande di seguito («e venerdì?», «e cosa dice?») si riferiscono alla conversazione recente: chiama di nuovo lo strumento.\n"
         "- Se la frase non riguarda i SUOI impegni o la SUA posta (conoscenze, chiacchiere, meteo, ricette, scrivere "
         "un testo, altri comandi), non chiamare nulla e rispondi soltanto: NO\n"
+        f"{_today_line(now)}\nProssimi giorni: {days}.\n"
         f"Conversazione recente:\n{_recent(history)}{pending}"
     )
 
@@ -402,8 +421,37 @@ class AgendaAgent:
     def __init__(self, service, settings, chat=ollama_messages, cloud_chat=None):
         self.service, self.settings, self.chat, self.cloud_chat = service, settings, chat, cloud_chat
         self._down_until: dict[str, float] = {}  # per modalità: cambiando scelta si riprova subito
+        self._pending: dict[str, object] = {"event": None, "email": None}
+        self._pending_since: dict[str, float] = {}
         self._pending_event = None
         self._pending_email = None
+        self._private_at = float("-inf")  # ultimo turno su agenda o posta: serve a riconoscere i seguiti
+
+    def _pending_get(self, name: str):
+        return self._pending[name]
+
+    def _pending_set(self, name: str, value):
+        self._pending[name] = value
+        self._pending_since[name] = time.monotonic()  # una bozza nuova o modificata riparte da zero
+
+    _pending_event = property(lambda self: self._pending_get("event"), lambda self, value: self._pending_set("event", value))
+    _pending_email = property(lambda self: self._pending_get("email"), lambda self, value: self._pending_set("email", value))
+
+    def _expire_pending(self):
+        """Bozze ed eventi a metà non restano in attesa all'infinito: una conferma tardiva non deve inviare o creare nulla."""
+        now = time.monotonic()
+        for name in ("event", "email"):
+            if self._pending[name] is not None and now - self._pending_since.get(name, now) > PENDING_TTL_S:
+                self._pending[name] = None
+
+    @staticmethod
+    def _wants_to_send(text: str, prompt: str) -> bool:
+        """«Scrivi una mail a Marco» sì; «scrivimi un'email di presentazione» è un testo da scrivere, non un invio."""
+        return bool(_SEND_VERB.search(text) or "@" in prompt or _RECIPIENT.search(text))
+
+    @staticmethod
+    def _draft_is_last(history: list[dict]) -> bool:
+        return bool(history) and history[-1].get("role") == "assistant" and "Bozza email pronta" in str(history[-1].get("private", ""))
 
     def _mode(self) -> str:
         return "cloud" if self.settings["agenda_ai"] == "cloud" and self.cloud_chat else "local"
@@ -419,64 +467,86 @@ class AgendaAgent:
         text = normalize(prompt)
         if (_MAIL_TOPIC.search(text) and _MAIL_COMPOSE.search(text)
                 or not detect(prompt, self.service.now().date())
-                or _EVENT_MUTATION.search(text) or _MAIL_BODY_REQUEST.search(text)):
+                or _EVENT_MUTATION.search(text) or _MAIL_BODY_REQUEST.search(text) or _EXISTENCE.search(text)):
             return False
         commitment = _PLAN_STATEMENT.search(text) and "?" not in prompt and not _CALENDAR_LOOKUP.search(text)
         return not commitment
 
-    @staticmethod
-    def _should_consult(prompt: str, history: list[dict]) -> bool:
-        """Evita il secondo modello sulle chat generiche; mantiene il routing ad alta copertura per agenda e posta."""
+    def _should_consult(self, prompt: str, history: list[dict]) -> bool:
+        """Evita il secondo modello sulle chat generiche; mantiene alta la copertura su agenda e posta."""
         text = normalize(prompt)
         if not text:
             return False
+        words = text.split()
 
-        # Le risposte brevi a un turno privato spesso completano una domanda colloquiale senza ripetere l'argomento.
-        if history and history[-1].get("role") == "assistant" and "private" in history[-1]:
-            words = text.split()
-            if len(words) <= 12 and (
-                _FOLLOWUP_REFERENCE.search(text)
-                or (_FOLLOWUP_START.search(text) and re.search(r"\b(che|cosa|quale|quali|quando|quanto|e)\b", text))
-            ):
+        # Seguiti brevi («e venerdì?», «cosa dice?») solo poco dopo una risposta su agenda o posta.
+        if (history and history[-1].get("role") == "assistant" and "private" in history[-1]
+                and time.monotonic() - self._private_at <= FOLLOWUP_WINDOW_S and not _GENERIC_TOPIC.search(text)):
+            if len(words) <= 12 and _FOLLOWUP_REFERENCE.search(text):
+                return True
+            if len(words) <= 8 and _FOLLOWUP_START.search(text):
                 return True
 
-        has_calendar = bool(_CALENDAR_TOPIC.search(text))
+        personal = bool(_PERSONAL.search(text))
+        has_calendar = bool(_CALENDAR_TOPIC.search(text)) or (personal and bool(_CALENDAR_PERSONAL_TOPIC.search(text)))
         has_mail = bool(_MAIL_TOPIC.search(text))
         has_date = bool(_FUTURE_DATE.search(text))
         has_time = bool(_FUTURE_TIME.search(text))
+        knowledge = bool(KNOWLEDGE.search(text))
+        compose = bool(_MAIL_COMPOSE.search(text))
 
-        if has_mail and _MAIL_COMPOSE.search(text):
-            return True
-        if has_mail and not _MAIL_COMPOSE.search(text) and (
+        if compose and "@" in prompt and not knowledge:
+            return True  # «scrivi a giulia@esempio.com che…»: anche senza la parola «mail»
+        if has_mail and compose:
+            return self._wants_to_send(text, prompt) and not knowledge
+        if has_mail and (
             _MAIL_LOOKUP.search(text) or _MAIL_BODY_REQUEST.search(text) or _COLLOQUIAL_MAIL.search(text)
             or re.search(r"\b(mia|mie|miei|mi|ho|hai|qualcuno|nuove?)\b", text)
         ):
+            return not knowledge
+        if _COLLOQUIAL_MAIL.search(text) or (len(words) <= 6 and re.search(r"\bmi (?:ha|hanno) scritto\b", text)):
             return True
-        if _COLLOQUIAL_MAIL.search(text) and not _MAIL_COMPOSE.search(text):
-            return True
-        if has_calendar and (
-            _CALENDAR_LOOKUP.search(text) or _COLLOQUIAL_CALENDAR.search(text)
-            or _EVENT_MUTATION.search(text) or has_date or has_time
-            or re.search(r"\b(mio|mia|miei|mie|ho|mi|sono)\b", text)
+        if has_calendar and not knowledge and (
+            REQUEST.search(text) or "?" in prompt or _COLLOQUIAL_CALENDAR.search(text) or _EVENT_MUTATION.search(text)
+            or has_date or has_time
         ):
+            return True
+        if _COLLOQUIAL_CALENDAR.search(text) or _PERSONAL_WHEN.search(text) or (_PERSONAL_DAY.search(text) and not knowledge):
+            return True
+        if has_date and not knowledge and _AVAILABILITY.search(text) and not _SUGGESTION.search(text):
             return True
 
         # Impegni espressi come azioni future e fasce orarie dette come frammento sono richieste di inserimento.
-        if _PLAN_STATEMENT.search(text) and "?" not in prompt and (
-            has_date or has_time or _EVENT_ACTION.search(text) or has_calendar
-        ):
+        if not knowledge and _PLAN_STATEMENT.search(text) and "?" not in prompt and (has_date or has_time or has_calendar):
             return True
         if _EVENT_MUTATION.search(text) and (has_calendar or has_date or has_time):
             return True
-        if has_date and has_time and len(text.split()) <= 16 and not re.search(
+        if has_date and has_time and len(words) <= 16 and not _SUGGESTION.search(text) and not re.search(
             r"\b(meteo|tempo fara|piove|piovera|temperatura|che cos e|spieg\w*|scriv\w*|traduc\w*)\b", text
         ):
             return True
-        if _COLLOQUIAL_CALENDAR.search(text):
-            return True
-        if len(text.split()) <= 2 and re.fullmatch(r"(oggi|domani|dopodomani|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)", text):
-            return True
-        return False
+        return len(words) <= 2 and re.fullmatch(r"(oggi|domani|dopodomani|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)", text) is not None
+
+    def _fast_calls(self, prompt: str) -> list | None:
+        """Periodo ricavato dal testo: si salta la scelta del modello e si passa dritti alla lettura (una chiamata in meno).
+
+        Vale per le domande sul calendario con un giorno o un periodo preciso («sono libero giovedì?», «ce la faccio
+        domani?»). Le date le calcola il codice, non il modello: sono più affidabili e costano zero.
+        """
+        text = normalize(prompt)
+        if (_MAIL_TOPIC.search(text) or _MAIL_COMPOSE.search(text) or _EVENT_MUTATION.search(text) or _MAIL_BODY_REQUEST.search(text)
+                or (_PLAN_STATEMENT.search(text) and "?" not in prompt) or KNOWLEDGE.search(text)):
+            return None
+        span = day_span(text, self.service.now().date())
+        if span is None or not (
+            _CALENDAR_TOPIC.search(text) or _COLLOQUIAL_CALENDAR.search(text) or _PERSONAL_DAY.search(text)
+            or _AVAILABILITY.search(text) or (_CALENDAR_PERSONAL_TOPIC.search(text) and _PERSONAL.search(text))
+        ):
+            return None
+        first, last = span
+        if (last - first).days > MAX_SPAN_DAYS:
+            return None
+        return [("leggi_calendario", {"da": first.isoformat(), "a": last.isoformat()})]
 
     async def warmup(self):
         """Carica il modello locale in anticipo, solo se è quello scelto e c'è qualcosa da leggere."""
@@ -491,34 +561,46 @@ class AgendaAgent:
 
     async def reply(self, prompt: str, history: list[dict], notify=None):
         """Flusso di testo privato, o None se la frase non riguarda agenda e posta."""
+        self._expire_pending()
+        stream = await self._reply(prompt, history, notify)
+        if stream is not None:
+            self._private_at = time.monotonic()
+        return stream
+
+    async def _reply(self, prompt: str, history: list[dict], notify=None):
         if self._pending_email:
             answer = normalize(prompt).strip()
+            draft = self._pending_email
             if re.fullmatch(r"(no|no grazie|no non inviare|no non mandare|annulla|annullala|lascia stare|non inviare|non mandare)", answer):
                 self._pending_email = None
                 return self._literal("Va bene, ho scartato la bozza e non ho inviato nulla.")
             if re.fullmatch(r"(si|si invia|si inviala|si mandala|confermo|confermo invio|procedi|invia|inviala|mandala|manda|spediscila|va bene|ok|okay|ok invia|ok inviala)(?: per favore)?", answer):
-                draft, self._pending_email = self._pending_email, None
+                # Si invia solo una bozza completa e appena mostrata: un «ok» detto per altro non deve spedire una mail.
+                if not draft.get("ready") or not self._draft_is_last(history):
+                    return self._literal(draft["question"])
+                self._pending_email = None
                 try:
                     label = await self.service.send_mail(draft["destinatario"], draft["oggetto"], draft["testo"], draft.get("cc", ""))
                     return self._literal(f"Email inviata a {draft['destinatario']} con oggetto «{draft['oggetto']}» tramite {label}.")
                 except (SourceError, asyncio.TimeoutError) as exc:
                     return self._literal(f"Non sono riuscito a inviare l'email: {exc}")
             if self._direct_read(prompt):
-                self._pending_email = None
-                return self.service.answer(prompt)
+                return self.service.answer(prompt)  # la bozza resta in attesa: scade da sola
             mode = self._mode()
             try:
-                calls = await asyncio.wait_for(self.decide(prompt, history, pending_email=self._pending_email), DECIDE_TIMEOUT_S)
+                calls = await asyncio.wait_for(self.decide(prompt, history, pending_email=draft), DECIDE_TIMEOUT_S)
             except Exception as exc:
                 self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
                 print(f"[agenda] modifica bozza email non riuscita ({mode}): {exc!r}")
                 if notify:
                     notify(MODEL_DOWN[mode])
-                return self._literal(self._pending_email["question"])
+                return None  # non si insiste con la bozza: la frase va alla chat
             proposal = next((args for name, args in calls if name == "prepara_email"), None)
             if proposal is not None:
                 return self._prepare_email(proposal)
-            return self._literal(self._pending_email["question"])
+            if calls:
+                return self._answer(prompt, history, calls)
+            return None  # non riguarda la bozza: risponde la chat, la bozza resta fino alla scadenza
         if self._pending_event:
             pending = self._pending_event
             answer = normalize(prompt).strip()
@@ -537,7 +619,7 @@ class AgendaAgent:
                     print(f"[agenda] chiarimento evento non riuscito ({mode}): {exc!r}")
                     if notify:
                         notify(MODEL_DOWN[mode])
-                    return self._literal(pending["question"])
+                    return None
                 proposal = next((args for name, args in calls if name == "proponi_evento"), None)
                 if proposal is not None:
                     return await self._propose_event(proposal)
@@ -548,18 +630,24 @@ class AgendaAgent:
                 if calls:
                     self._pending_event = None
                     return self._answer(prompt, history, calls)
-                return self._literal(pending["question"])
+                return None  # non riguarda l'evento: risponde la chat, l'evento resta fino alla scadenza
             self._pending_event = None
         if self._direct_read(prompt):
             # Per le richieste che il parser gestisce già bene, evitiamo due passaggi del modello.
             return self.service.answer(prompt)
         text = normalize(prompt)
-        if _MAIL_TOPIC.search(text) and _MAIL_COMPOSE.search(text) and not getattr(self.service, "writable_mail", lambda: [])():
+        if (_MAIL_TOPIC.search(text) and _MAIL_COMPOSE.search(text) and self._wants_to_send(text, prompt)
+                and not getattr(self.service, "writable_mail", lambda: [])()):
             return self._literal("Per inviare email serve collegare Google OAuth con l'ambito gmail.send; gli account IMAP restano in sola lettura.")
         if not self._should_consult(prompt, history):
             return None
         mode = self._mode()
-        if not self._has_accounts() or time.monotonic() < self._down_until.get(mode, 0):
+        if not self._has_accounts():
+            return self.service.answer(prompt)
+        down = time.monotonic() < self._down_until.get(mode, 0)
+        if fast := self._fast_calls(prompt):
+            return self._answer(prompt, history, fast, use_model=not down)  # modello fermo: si leggono i dati e basta
+        if down:
             return self.service.answer(prompt)
         try:
             calls = await asyncio.wait_for(self.decide(prompt, history), DECIDE_TIMEOUT_S)
@@ -598,6 +686,7 @@ class AgendaAgent:
         elif not draft["testo"]:
             draft["question"] = "Che cosa vuoi scrivere nel messaggio?"
         else:
+            draft["ready"] = True
             cc = f"\nCC: {draft['cc']}" if draft["cc"] else ""
             draft["question"] = (
                 f"Bozza email pronta.\nA: {draft['destinatario']}{cc}\nOggetto: {draft['oggetto']}\n"
@@ -821,7 +910,7 @@ class AgendaAgent:
         return list(await asyncio.gather(*(one(item) for item in items)))
 
     # ------------------------------------------------------------------ risposta
-    async def _answer(self, prompt: str, history: list[dict], calls):
+    async def _answer(self, prompt: str, history: list[dict], calls, use_model: bool = True):
         try:
             data, problems, spare = await self.collect(calls)
         except Exception as exc:
@@ -830,11 +919,13 @@ class AgendaAgent:
             return
         if data and not problems and len(calls) == 1 and calls[0][0] == "leggi_calendario":
             args = calls[0][1]
-            if not args.get("cerca") and args.get("da") and args.get("a"):
+            if not args.get("cerca") and args.get("da") and args.get("a") and not _NO_LEARN.search(normalize(prompt)):
                 today = self.service.now().date()
                 first, last = period(args, today)
                 learn_alias(prompt, today, start=first, end=last)
-        if data:
+        if data and not use_model:
+            problems = spare + problems
+        elif data:
             request = f"{_today_line(self.service.now())}\nConversazione recente:\n{_recent(history, 4)}\n\nDATI LETTI:\n{data}\n\nDomanda: {prompt}"
             messages = [{"role": "system", "content": COMPOSE_PROMPT}, {"role": "user", "content": request}]
             wrote = False
@@ -846,6 +937,8 @@ class AgendaAgent:
                             yield text
             except Exception as exc:
                 print(f"[agenda] risposta del modello interrotta: {exc!r}")
+                if not wrote:
+                    self._down_until[self._mode()] = time.monotonic() + RETRY_AFTER_S
                 if wrote:
                     problems.append("La risposta si è interrotta.")
             if wrote:

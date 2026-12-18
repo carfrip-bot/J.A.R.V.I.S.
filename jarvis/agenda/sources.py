@@ -28,7 +28,7 @@ from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from urllib.parse import quote, urlencode, urljoin
 
 from .ical import parse_events
-from .mailtext import message_text, tidy
+from .mailtext import message_text, strip_html, tidy
 from .models import Event, MailItem, MailSummary, SourceError
 
 MIN_IMPORTANT_SCORE = 2
@@ -336,6 +336,55 @@ GOOGLE_SCOPES = (
 )
 
 
+GOOGLE_RETRY_STATUSES = {429, 500, 502, 503, 504}
+GOOGLE_RETRY_DELAYS = (0.6, 1.8)  # secondi: due tentativi in più, poi si riferisce l'errore
+_google_sleep = asyncio.sleep  # sostituibile nei test
+
+
+def _rate_limited(response) -> bool:
+    """Google segnala i limiti di frequenza anche con 403 (rateLimitExceeded, userRateLimitExceeded)."""
+    return response.status == 403 and any(word in response.text for word in ("rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"))
+
+
+async def _google_request(http, method: str, url: str, headers: dict):
+    """GET con pochi tentativi se Google chiede di rallentare. Mai per gli invii: una ripetizione manderebbe due volte."""
+    for attempt in range(len(GOOGLE_RETRY_DELAYS) + 1):
+        response = await http.request(method, url, headers=headers)
+        if (response.status not in GOOGLE_RETRY_STATUSES and not _rate_limited(response)) or attempt == len(GOOGLE_RETRY_DELAYS):
+            return response
+        delay = GOOGLE_RETRY_DELAYS[attempt]
+        wait = next((str(v) for k, v in response.headers.items() if str(k).lower() == "retry-after"), "")
+        if wait.isdigit():
+            delay = min(max(delay, int(wait)), 5)
+        await _google_sleep(delay)
+
+
+def _payload_text(payload: dict) -> str:
+    """Il testo leggibile di un messaggio Gmail in formato «full»: le parti di testo, mai gli allegati."""
+    plain, html = [], []
+
+    def walk(part: dict):
+        mime = str(part.get("mimeType", "")).lower()
+        data = (part.get("body") or {}).get("data")
+        if mime.startswith("multipart/") or part.get("parts"):
+            for child in part.get("parts") or []:
+                walk(child)
+        elif data and not part.get("filename") and mime in ("text/plain", "text/html"):
+            charset = "utf-8"
+            for header in part.get("headers") or []:
+                if str(header.get("name", "")).lower() == "content-type":
+                    found = re.search(r"charset=\"?([\w-]+)", str(header.get("value", "")))
+                    charset = found.group(1) if found else charset
+            try:
+                raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+                (plain if mime == "text/plain" else html).append(raw.decode(charset, "replace"))
+            except (ValueError, binascii.Error, LookupError):
+                pass
+
+    walk(payload or {})
+    return tidy("\n".join(plain) if plain else strip_html("\n".join(html)))
+
+
 def _google_json(response) -> dict:
     try:
         body = response.json()
@@ -385,9 +434,11 @@ class GoogleSource:
     async def _get(self, path: str, params: dict) -> dict:
         token = await self.auth.token()
         url = f"{GOOGLE_API}{path}?{urlencode(params, quote_via=quote, safe='$,/:')}"
-        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}"})
+        response = await _google_request(self.http, "GET", url, {"Authorization": f"Bearer {token}"})
         if response.status in (401, 403):
             raise SourceError("Google ha rifiutato la richiesta: controlla che Google Calendar API sia attiva e ricollega l'account.")
+        if response.status == 429 or _rate_limited(response):
+            raise SourceError("Google Calendar chiede di rallentare: riprova fra poco.")
         if response.status >= 400:
             raise SourceError(f"Google Calendar ha risposto con l'errore {response.status}.")
         return _google_json(response)
@@ -395,7 +446,9 @@ class GoogleSource:
     async def _gmail_get(self, path: str, params: dict) -> dict:
         token = await self.auth.token()
         url = f"{GMAIL_API}{path}?{urlencode(params, doseq=True, quote_via=quote, safe='$,/:')}"
-        response = await self.http.request("GET", url, headers={"Authorization": f"Bearer {token}"})
+        response = await _google_request(self.http, "GET", url, {"Authorization": f"Bearer {token}"})
+        if response.status == 429 or _rate_limited(response):
+            raise SourceError("Gmail chiede di rallentare: riprova fra poco.")
         if response.status in (401, 403):
             raise SourceError("Google ha rifiutato l'accesso a Gmail: verifica Gmail API e gli ambiti gmail.readonly/gmail.send, poi premi «Ricollega».")
         if response.status >= 400:
@@ -417,7 +470,7 @@ class GoogleSource:
     async def mail(self, since: datetime, vips) -> MailSummary:
         # Gmail search runs server-side; only unread Inbox messages in the requested date range are fetched.
         query = f"in:inbox is:unread after:{(since - timedelta(days=1)).strftime('%Y/%m/%d')}"
-        listing = await self._gmail_get("/users/me/messages", {"q": query, "maxResults": MAX_MESSAGES})
+        listing = await self._gmail_get("/users/me/messages", {"q": query, "maxResults": MAX_MESSAGES, "fields": "messages/id"})
         refs = [row.get("id") for row in listing.get("messages", []) if row.get("id")]
         limit = asyncio.Semaphore(8)
 
@@ -426,6 +479,7 @@ class GoogleSource:
                 data = await self._gmail_get(f"/users/me/messages/{quote(ref, safe='')}", {
                     "format": "metadata",
                     "metadataHeaders": ["From", "To", "Subject", "Date", "Importance", "X-Priority", "List-Unsubscribe", "Precedence", "Auto-Submitted", "In-Reply-To"],
+                    "fields": "id,internalDate,labelIds,payload/headers",
                 })
             headers = self._mail_headers(data)
             name, address = parseaddr(headers.get("from", ""))
@@ -461,13 +515,9 @@ class GoogleSource:
         return _summary(found, since)
 
     async def body(self, ref: str) -> str:
-        data = await self._gmail_get(f"/users/me/messages/{quote(ref, safe='')}", {"format": "raw"})
-        raw = str(data.get("raw") or "")
-        try:
-            decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-        except (ValueError, binascii.Error):
-            return "(testo non leggibile)"
-        return message_text(decoded)
+        # «full» e non «raw»: con raw si scaricava l'intero messaggio, allegati compresi (fino a 25 MB, oltre il limite di lettura).
+        data = await self._gmail_get(f"/users/me/messages/{quote(ref, safe='')}", {"format": "full"})
+        return _payload_text(data.get("payload") or {}) or "(testo non leggibile)"
 
     async def send_mail(self, to: str, subject: str, body: str, cc: str = "") -> str:
         message = EmailMessage()
@@ -497,7 +547,9 @@ class GoogleSource:
             if page:
                 params["pageToken"] = page
             data = await self._get("/users/me/calendarList", params)
-            found.extend(item for item in data.get("items", []) if item.get("accessRole") in ("owner", "writer", "reader"))
+            # Come in Google Calendar: i calendari deselezionati (festività, compleanni nascosti…) non compaiono nei riepiloghi.
+            found.extend(item for item in data.get("items", [])
+                         if item.get("accessRole") in ("owner", "writer", "reader") and (item.get("selected") or item.get("primary")))
             page = data.get("nextPageToken")
             if not page:
                 self._calendar_cache = found
@@ -514,13 +566,14 @@ class GoogleSource:
                 "timeMin": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "timeMax": end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "singleEvents": "true", "orderBy": "startTime", "maxResults": 250,
+                "fields": "items(status,summary,location,start,end,eventType),nextPageToken",
             }
             if page:
                 params["pageToken"] = page
             data = await self._get(f"/calendars/{calendar_id}/events", params)
             for item in data.get("items", []):
-                if item.get("status") == "cancelled":
-                    continue
+                if item.get("status") == "cancelled" or item.get("eventType") == "workingLocation":
+                    continue  # «Ufficio» / «Da casa» di Google non è un impegno
                 first, last = item.get("start", {}), item.get("end", {})
                 all_day = "date" in first
                 if all_day:

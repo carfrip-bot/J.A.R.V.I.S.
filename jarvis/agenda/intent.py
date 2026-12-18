@@ -20,7 +20,32 @@ MAX_LEARNED_ALIASES = 256
 _ALIAS_CACHE = {}
 _ALIAS_MTIME = -1
 _ALIAS_FILLER = re.compile(r"^(?:(?:jarvis|e|invece|allora|poi|senti|per favore|mi dici|dimmi|mi puoi dire|potresti dirmi)\s+)+")
-_MUTATION = re.compile(r"\b(aggiung\w*|cre\w*|fiss\w*|prenot\w*|inser\w*|spost\w*|modific\w*|cancell\w*|elimin\w*|annull\w*)\b")
+# Verbi che scrivono in calendario: una frase che li contiene non è mai una semplice lettura. Forme esplicite, perché «cre\w*»
+# prenderebbe «credo» e «spost\w*» «mi sposto a Milano». Includono «metti», «segna», «ricordami», «pianifica».
+MUTATION = re.compile(
+    r"\b(aggiung\w+|inser(?:isc\w+|ire|imi)|cre(?:a|ami|are)|fiss(?:a|ami|are)|prenot(?:a|ami|are)|segn(?:a|ami|are)|"
+    r"mett(?:i|imi|ere)|ricord(?:a|ami|armi)|registr(?:a|ami|are)|pianific(?:a|ami|are)|riserv(?:a|ami|are)|blocc(?:a|ami|are)|"
+    r"spost(?:a|ami|are)|modific(?:a|ami|are)|cancell(?:a|ami|are)|elimin(?:a|ami|are)|annull(?:a|ami|are))\b"
+)
+_MUTATION = MUTATION
+# Domande di conoscenza o consiglio: parlano di «agenda», «riunione», «appuntamento» ma non dei SUOI impegni.
+KNOWLEDGE = re.compile(
+    r"\b(cos e|cosa e|che cos e|cosa significa|che significa|significato|spiegami|spiega|spieghi|definizione|"
+    r"come si (?:dice|scrive|organizza|fa|calcol\w+|chiama|prepara|usa)|"
+    r"come (?:organizzo|organizzare|gestisco|gestire|preparo|preparare|scrivo|scrivere|funziona|funzionano|proteggo|proteggere|"
+    r"configur\w+|impost\w+|blocc\w+|recuper\w+|cambi\w+|apro|aprire|uso|usare)|"
+    r"consigli|consigliami|consigliare|suggeriment\w*|esempio di|esempi di|differenza|storici|storico|storia|traduci|"
+    r"in (?:francese|inglese|spagnolo|tedesco))\b"
+)
+# Perché sia una richiesta (e non un'affermazione che nomina un'agenda): una domanda, un comando o un «ho».
+REQUEST = re.compile(
+    r"\b(che impegn\w*|che appuntament\w*|che riunion\w*|quali|quanti|quante|quando|a che ora|dimm\w*|mostr\w*|controll\w*|"
+    r"com e|come sara|come va|"
+    r"legg\w*|guard\w*|fammi|dammi|ho|abbiamo|c e|ci sono|cosa c e|che c e|cosa ho|che ho|devo fare|prossim\w*|riepilog\w*|"
+    r"riassum\w*|verific\w*|apri|dici|sai|in calendario|in agenda|"
+    r"(?:agenda|calendario|impegn\w*|appuntament\w*|riunion\w*)\s+(?:di|del|della|dei|per)\s+"
+    r"(?:oggi|domani|dopodomani|stasera|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica|questa|prossim\w*|settimana|weekend|fine|mese))\b"
+)
 
 
 @dataclass(frozen=True)
@@ -110,7 +135,9 @@ def learn_alias(text: str, today: date, *, start: date | None = None, end: date 
     if len(aliases) > MAX_LEARNED_ALIASES:
         aliases = dict(list(aliases.items())[-MAX_LEARNED_ALIASES:])
     try:
-        PARSER_ALIASES_FILE.write_text(json.dumps({"aliases": aliases}, indent=2), encoding="utf-8")
+        temp = PARSER_ALIASES_FILE.with_suffix(".tmp")
+        temp.write_text(json.dumps({"aliases": aliases}, indent=2), encoding="utf-8")
+        temp.replace(PARSER_ALIASES_FILE)  # sostituzione atomica: un arresto a metà scrittura non lascia un file corrotto
         global _ALIAS_CACHE, _ALIAS_MTIME
         _ALIAS_CACHE, _ALIAS_MTIME = aliases, PARSER_ALIASES_FILE.stat().st_mtime_ns
         return True
@@ -182,23 +209,27 @@ def detect(text: str, today: date) -> Intent | None:
         return None
     if learned := _learned_intent(text, today):
         return learned
+    if KNOWLEDGE.search(t):
+        return None  # «che differenza c'è tra mail e pec»: una domanda di conoscenza, non la sua posta
 
     mail_terms = _has(t, r"\b(mail|email|e mail|posta|pec|gmail|messagg\w*|inbox)\b")
     mail_action = _has(
         t,
-        r"\b(controll\w*|guard\w*|legg\w*|mostr\w*|dimmi|riepilog\w*|riassum\w*|verific\w*|cerc\w*|trov\w*|import\w*|important\w*|nuov\w*|ultim\w*|non lett\w*|da leggere|ricevut\w*|arrivat\w*|in arriv\w*|urgenti?|quante|c e|ci sono|ho|hanno scritto|mi hanno scritto|che mail|quali mail)\b"
+        r"\b(controll\w*|guard\w*|legg\w*|mostr\w*|dimmi|riepilog\w*|riassum\w*|verific\w*|important\w*|nuov\w*|non lett\w*|da leggere|urgenti?|quante|c e|ci sono|in arriv\w*|ho mail|hai mail|che mail|quali mail)\b"
     )
     compose = _has(t, r"\b(scrivi|scrivimi|scrivere|scriva|invia|inviare|inviami|inviarla|manda|mandare|mandami|mandala|componi|comporre|redigi|redigere|rispondi|rispondere)\b")
     if mail_terms and mail_action and not compose:
         return Intent("mail")
-    if _has(t, r"\b(hanno scritto|mi ha scritto|mi hanno scritto|e arrivata posta|sono arrivate mail|ho ricevuto una mail)\b") and not compose:
+    if _has(t, r"\b((?:qualcuno|nessuno|chi) mi (?:ha|hanno) scritto|e arrivata posta|sono arrivate mail)\b") and not compose:
         return Intent("mail")
 
     if _has(t, r"\b(prossimo|prossima) (impegno|appuntamento|riunione|evento)\b") or _has(t, r"\bcosa ho dopo\b|\bquando e il prossimo\b"):
         return Intent("next", today, today + timedelta(days=14))
 
     days = _day_words(t, today)
-    strong = _has(t, r"\b(impegn\w*|agenda|calendario|appuntament\w*|riunion\w*|event\w*)\b") or _has(
+    strong = _has(t, r"\b(impegn\w*|agenda|calendario|appuntament\w*|riunion\w*)\b") or (
+        _has(t, r"\bevent\w*\b") and _has(t, r"\b(miei|mio|ho|in agenda|in calendario)\b")
+    ) or _has(
         t, r"\b(ultima settimana (dell anno|di quest anno|di questo anno|di dicembre)|ultimi sette giorni dell anno)\b"
     ) or (
         _has(t, r"\bgiornata\b") and _has(t, r"\b(mia|miei|controll\w*|riepilog\w*|riassum\w*|com e|come sara|come va|cosa c e|che c e)\b")
@@ -209,8 +240,13 @@ def detect(text: str, today: date) -> Intent | None:
     )
     if not (strong or weak):
         return None
+    if strong and not weak and "?" not in text and not REQUEST.search(t):
+        return None  # nomina un'agenda ma non la chiede («il mio impegno è migliorare», «l'impegno è importante»)
 
     first, last = days or (today, today)
     briefing = _has(t, r"\bgiornata\b|\bdevo fare\b|\bcosa ho\b|\bche ho\b")
     with_mail = briefing and first == last == today
     return Intent("day" if first == last else "range", first, last, with_mail)
+
+
+day_span = _day_words  # (prima, ultima) data nominata dal testo, o None

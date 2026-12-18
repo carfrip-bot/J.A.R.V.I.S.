@@ -129,6 +129,22 @@ il codice. Le altre frasi proseguono verso il modello scelto per la chat. Si dis
 JARVIS può imparare la formulazione di nuovi ordini e salvarla automaticamente nel parser per velocizzare le richieste simili successive.
 Le regole sono in `jarvis_parser_aliases.json` e si azzerano eliminando quel file.
 
+**Come JARVIS sceglie il percorso.** Tre strade, misurate da `tests/test_routing.py` su circa 370 frasi etichettate
+(`tests/routing_corpus.py`: se JARVIS sbaglia una frase nell'uso reale, aggiungila lì e il test fallisce finché la regola non la gestisce):
+
+- **Parser da solo** (nessun modello): le richieste comuni, come «che impegni ho domani» o «controlla le mail importanti».
+- **Un solo passaggio del modello**: le domande libere con un giorno o un periodo preciso («sono libero giovedì pomeriggio?»,
+  «ce la faccio ad andare in palestra domani?»). Le date le calcola il codice, il modello formula solo la risposta.
+  Se il modello è fermo si leggono comunque i dati e si dicono senza commento.
+- **Due passaggi** (scelta + risposta): solo quando il periodo non è chiaro («quando è il mio dentista»), quando si deve scrivere
+  (eventi, bozze di mail) o per i seguiti, entro cinque minuti da una risposta su agenda o posta.
+- **Chat**: tutto il resto. Le domande di conoscenza o consiglio che nominano un'agenda («cos'è un'agenda digitale», «come si
+  organizza una riunione», «che differenza c'è tra mail e pec») non vengono lette come richieste sul tuo calendario.
+- Le frasi che scrivono («metti in agenda», «segna», «ricordami») non vengono mai scambiate per una semplice lettura.
+- Una bozza di email si invia solo se è completa e appena mostrata; una bozza o un evento a metà scadono dopo cinque minuti.
+  Una domanda estranea a metà bozza riceve la sua risposta normale e la bozza resta in attesa.
+- Gli alias appresi non coprono le domande di disponibilità («sono libero…», «ce la faccio…»): per quelle risponde sempre il modello.
+
 | | Modello offline (predefinito) | Modelli cloud |
 |---|---|---|
 | Cosa serve | Ollama e `ollama pull gemma4:e4b` (circa 6,6 GB) | una chiave API Groq o Gemini |

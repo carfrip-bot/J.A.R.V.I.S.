@@ -3,6 +3,7 @@
 // anche su grafica integrata.
 
 const SIZE = 480;
+const FRAME_MIN_MS = 12; // 60 Hz passano tutti, 120/144 Hz ne disegnano uno su due
 const C = SIZE / 2;
 const TAU = Math.PI * 2;
 const DEG = Math.PI / 180;
@@ -206,6 +207,11 @@ export class Reactor {
   }
 
   frame(now) {
+    // Su schermi a 120/144 Hz il disegno non serve a più di ~60 fotogrammi al secondo: si salta il resto.
+    if (now - this.last < FRAME_MIN_MS) {
+      requestAnimationFrame((t) => this.frame(t));
+      return;
+    }
     const dt = Math.min((now - this.last) / 1000, 0.05);
     this.last = now;
     this.time += dt;
