@@ -311,3 +311,6 @@ menu button.danger { background: #4a111a; border-color: var(--danger); }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; }
 }
+
+.sources { margin-top: 6px; font-size: .8em; opacity: .75; }
+.sources a { color: inherit; }

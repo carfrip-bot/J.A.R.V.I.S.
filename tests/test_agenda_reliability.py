@@ -81,7 +81,8 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_writing_a_text_is_not_a_send_request(self):
         settings, _ = temp_settings(self)
-        agent = AgendaAgent(FakeService(settings), settings, chat=FakeChat())  # nessun account può inviare
+        # nessun account può inviare; il modello propone comunque un invio, che va scartato
+        agent = AgendaAgent(FakeService(settings), settings, chat=FakeChat(*[[DRAFT_CALL]] * 3))
         for phrase in ("scrivimi un'email di dimissioni", "scrivi una mail di presentazione per un lavoro", "componi un messaggio di auguri"):
             self.assertIsNone(await agent.reply(phrase, []), phrase)
         refused = await drain(await agent.reply("scrivi una mail a luca@example.com per dirgli che arrivo", []))
@@ -94,12 +95,13 @@ class FastPathTests(unittest.IsolatedAsyncioTestCase):
         chat = FakeChat(*replies)
         return AgendaAgent(FakeService(settings, **data), settings, chat=chat), chat
 
-    async def test_a_named_day_needs_one_model_call_not_two(self):
-        agent, chat = self.make([say("Sì, dopo le 16.")], events=[Event("Riunione", at(17, 15), at(17, 16))])
+    async def test_a_named_day_is_understood_by_the_model(self):
+        agent, chat = self.make([call("leggi_calendario", da="2026-12-17", a="2026-12-17")], [say("Sì, dopo le 16.")],
+                                events=[Event("Riunione", at(17, 15), at(17, 16))])
         answer = await drain(await agent.reply("sono libero giovedì pomeriggio?", []))
         self.assertEqual(answer.strip(), "Sì, dopo le 16.")
-        self.assertEqual(len(chat.requests), 1)
-        self.assertIn("Riunione", chat.requests[0][0][1]["content"])  # le date le ha calcolate il codice: giovedì 17
+        self.assertEqual(len(chat.requests), 2)
+        self.assertIn("Riunione", chat.requests[1][0][1]["content"])
 
     async def test_unclear_period_still_asks_the_model_to_choose(self):
         agent, chat = self.make([call("leggi_calendario", cerca="dentista")], [say("Il 22.")], events=[Event("Dentista", at(22, 9), at(22, 10))])
@@ -129,11 +131,10 @@ class FastPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(intent.detect("sono libero domani?", at(14, 10).date()))  # la prossima volta risponde ancora il modello
 
     async def test_generic_phrases_with_agenda_words_are_left_to_the_chat(self):
-        agent, chat = self.make()
+        agent, _ = self.make(*[[say("NO")]] * 5)
         for phrase in ("spiegami cos'è un'agenda digitale", "come si organizza una riunione efficace", "che differenza c'è tra mail e pec",
                        "chi ha scritto la divina commedia", "il mio impegno è migliorare"):
             self.assertIsNone(await agent.reply(phrase, []), phrase)
-        self.assertEqual(chat.requests, [])
 
 
 if __name__ == "__main__":

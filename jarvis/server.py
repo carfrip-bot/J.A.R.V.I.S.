@@ -4,6 +4,7 @@ import asyncio
 import base64
 import contextlib
 import time
+from datetime import date
 
 from aiohttp import WSMsgType, web
 from aiohttp.web_runner import GracefulExit
@@ -20,6 +21,7 @@ from .settings import Settings
 from .speech_text import SentenceChunker, clean_for_speech
 from .telemetry import Telemetry
 from .tts import TTSService
+from .websearch import TOOL as WEB_TOOL, WebSearch
 from .wake import MAX_BYTES, WakeDetector, parse_phrases
 
 STATE = web.AppKey("state", object)
@@ -43,6 +45,7 @@ class State:
         self.accounts = AccountStore()
         self.agenda = AgendaService(self.accounts, self.settings)
         self.agent = AgendaAgent(self.agenda, self.settings, cloud_chat=self.llm.cloud_messages)
+        self.web = WebSearch(self.settings, self.llm)
         self.ms_flows: dict[str, asyncio.Task] = {}
         self.google_flows: dict[str, asyncio.Task] = {}
         self.telemetry = Telemetry(self.settings)
@@ -152,6 +155,8 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     speaker = None
     chunker = SentenceChunker()
     reply, private = "", False
+    sources: list[dict] = []
+    web = None
     try:
         state.history.append({"role": "user", "content": prompt})
 
@@ -160,8 +165,17 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
 
         try:
             # Agenda e posta hanno un percorso a parte: modello locale o cloud secondo la scelta dell'utente.
-            agenda = await state.agent.reply(prompt, state.history[:-1], notify) if state.settings["agenda_enabled"] else None
+            previous = state.history[:-1]
+            agenda = None
+            # Una bozza in corso ha la precedenza sul notiziario («buone notizie» può essere il testo della mail).
+            web_first = state.web.explicit(prompt) or (state.web.headlines(prompt) and not state.agent.has_pending())
+            route = {"tool": WEB_TOOL} if state.web.enabled() else {}  # una scelta sola fra posta, calendario e web
+            if state.settings["agenda_enabled"] and not web_first:
+                agenda = await state.agent.reply(prompt, previous, notify, route)
             private = agenda is not None
+            # Con una bozza a metà la frase può esserne il testo: va al web solo se lo chiede o vuole le notizie.
+            if not private and (state.web.direct(prompt) or not state.agent.has_pending()):
+                web = await state.web.reply(prompt, previous, sources, notify, route.get("wanted"), route.get("query"))
             if private:
                 state.history[-1] = {"role": "user", "content": PRIVATE_QUESTION, "private": prompt}
             else:
@@ -172,9 +186,14 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
                 if message.get("role") == "user"
             ]
             system_prompt = state.memory.build_system_prompt(JARVIS_SYSTEM_PROMPT, exclude_texts=recent_user_text)
+            # Senza la data il modello crede di essere all'epoca del suo addestramento e dà per attuali notizie vecchie.
+            system_prompt += (
+                f"\nOggi è {date.today().isoformat()}. Non presentare come attuali notizie, risultati o prezzi che ricordi "
+                "a memoria: se non hai dati dal web, dillo."
+            )
             if voice:
                 speaker = asyncio.create_task(speak(state, ws, turn, queue, started))
-            async for delta in agenda or state.llm.stream(state.history, system_prompt, notify):
+            async for delta in agenda or web or state.llm.stream(state.history, system_prompt, notify):
                 if not reply:
                     elapsed = round((time.perf_counter() - started) * 1000)
                     await send(ws, {"type": "first_token", "turn": turn, "ms": elapsed})
@@ -193,12 +212,16 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
                 queue.put_nowait(chunk)
             queue.put_nowait(None)
             await speaker
+        if sources:
+            await send(ws, {"type": "sources", "turn": turn, "sources": sources})
         await send(ws, {"type": "done", "turn": turn})
     finally:
         if speaker and not speaker.done():
             speaker.cancel()
         if reply:
             entry = {"role": "assistant", "content": PRIVATE_NOTE, "private": reply} if private else {"role": "assistant", "content": reply}
+            if web is not None:
+                entry["web"] = True  # testo venuto da pagine web: non va al modello che ha gli strumenti
             state.history.append(entry)
         elif state.history and state.history[-1]["role"] == "user":
             state.history.pop()

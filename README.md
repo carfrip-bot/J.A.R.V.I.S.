@@ -24,8 +24,8 @@ Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 545 MB). Poi l'insta
 
 1. **Modello offline** (Ollama con Gemma 4 E4B, 6,6–9,5 GB): i dati non vanno a modelli cloud. Fa anche da ripiego per la
    chat se quelli cloud non rispondono. Consigliata una GPU o un PC recente.
-2. **Modelli cloud** (Groq o Gemini): nessun download, adatti anche a PC poco potenti. Le domande, gli impegni e il testo
-   delle mail lette vengono inviati al fornitore.
+2. **Modelli cloud** (Groq o Gemini): nessun download, adatti anche a PC poco potenti. Ogni frase (per capire che cosa
+   chiedi), gli impegni e il testo delle mail lette vengono inviati al fornitore.
 
 La scelta si cambia quando vuoi da Impostazioni → Posta e calendario.
 Le voci Piper Paola e Serena sono già incluse. Se rimandi Supertonic e Whisper, JARVIS li scarica al primo avvio.
@@ -118,6 +118,16 @@ Il modello locale è l'ultimo ripiego e viene sempre provato.
 Le chiavi API si inseriscono in Impostazioni o con le variabili d'ambiente `GROQ_API_KEY`, `GEMINI_API_KEY`,
 `CARTESIA_API_KEY`.
 
+### Ricerca sul web (facoltativa)
+
+Con una chiave [Tavily](https://app.tavily.com) (in Impostazioni o nella variabile `TAVILY_API_KEY`) si può chiedere
+«cerca su internet…», chiedere le notizie o semplicemente fare una domanda: per ogni frase che non riguarda agenda e
+posta il modello decide se serve cercare. Funziona con Groq, Gemini e con il modello locale. La decisione è una
+richiesta in più al modello, quindi ogni risposta di conversazione parte un po' dopo (circa 0,8 secondi con
+`gpt-oss:20b` su una RTX 5070) e con i modelli cloud le richieste raddoppiano. **Il testo da cercare viene inviato a Tavily anche se il modello è locale**; il
+contenuto di mail e calendario no. Il modello che legge i risultati non ha strumenti: una pagina non può fargli inviare
+mail o creare eventi. Le fonti compaiono sotto la risposta. La casella «Ricerca sul web» la disattiva.
+
 
 ## Posta e calendario
 
@@ -129,27 +139,29 @@ il codice. Le altre frasi proseguono verso il modello scelto per la chat. Si dis
 JARVIS può imparare la formulazione di nuovi ordini e salvarla automaticamente nel parser per velocizzare le richieste simili successive.
 Le regole sono in `jarvis_parser_aliases.json` e si azzerano eliminando quel file.
 
-**Come JARVIS sceglie il percorso.** Tre strade, misurate da `tests/test_routing.py` su circa 370 frasi etichettate
-(`tests/routing_corpus.py`: se JARVIS sbaglia una frase nell'uso reale, aggiungila lì e il test fallisce finché la regola non la gestisce):
+**Come JARVIS sceglie il percorso.** Capisce il modello, a ogni frase, se servono calendario, posta, web (con la
+[ricerca attiva](#ricerca-sul-web-facoltativa)) o niente. Il codice decide da solo soltanto i casi inequivocabili:
 
-- **Parser da solo** (nessun modello): le richieste comuni, come «che impegni ho domani» o «controlla le mail importanti».
-- **Un solo passaggio del modello**: le domande libere con un giorno o un periodo preciso («sono libero giovedì pomeriggio?»,
-  «ce la faccio ad andare in palestra domani?»). Le date le calcola il codice, il modello formula solo la risposta.
-  Se il modello è fermo si leggono comunque i dati e si dicono senza commento.
-- **Due passaggi** (scelta + risposta): solo quando il periodo non è chiaro («quando è il mio dentista»), quando si deve scrivere
-  (eventi, bozze di mail) o per i seguiti, entro cinque minuti da una risposta su agenda o posta.
-- **Chat**: tutto il resto. Le domande di conoscenza o consiglio che nominano un'agenda («cos'è un'agenda digitale», «come si
-  organizza una riunione», «che differenza c'è tra mail e pec») non vengono lette come richieste sul tuo calendario.
+- **Parser da solo** (nessun modello, risposta immediata): le domande che nominano calendario o posta, come «che impegni
+  ho domani» o «controlla le mail importanti».
+- **Web diretto**: «cerca su internet…» e la richiesta delle notizie.
+- **Modello**: tutto il resto, comprese le domande libere («sono libero giovedì?», «chi mi ha scritto?») e le chiacchiere.
+  La scelta aggiunge circa un secondo (misurato con `gpt-oss:20b` su una RTX 5070).
+- Se il modello è fermo restano il parser e, per le domande con un giorno preciso, la lettura diretta del calendario.
+
+La precisione dipende dal modello: si misura con `python tools/measure_routing.py <modello>` sulle frasi etichettate di
+`tests/routing_corpus.py`. Se JARVIS sbaglia una frase nell'uso reale, aggiungila lì e rilancia la misura.
+
 - Le frasi che scrivono («metti in agenda», «segna», «ricordami») non vengono mai scambiate per una semplice lettura.
 - Una bozza di email si invia solo se è completa e appena mostrata; una bozza o un evento a metà scadono dopo cinque minuti.
   Una domanda estranea a metà bozza riceve la sua risposta normale e la bozza resta in attesa.
-- Gli alias appresi non coprono le domande di disponibilità («sono libero…», «ce la faccio…»): per quelle risponde sempre il modello.
+- Un evento non si crea da una frase senza un quando, e una mail da inviare si prepara solo se c'è un destinatario o la richiesta di invio.
 
 | | Modello offline (predefinito) | Modelli cloud |
 |---|---|---|
 | Cosa serve | Ollama e `ollama pull gemma4:e4b` (circa 6,6 GB) | una chiave API Groq o Gemini |
 | PC | consigliata una GPU: la risposta inizia in meno di un secondo | va bene anche poco potente |
-| Cosa esce dal PC | nulla verso i modelli | domande, conversazione recente, impegni e testo delle mail lette vanno al fornitore |
+| Cosa esce dal PC | nulla verso i modelli | ogni frase, conversazione recente, impegni e testo delle mail lette vanno al fornitore |
 
 - Con i **modelli cloud** si parte dal provider scelto per la chat (Gemini, altrimenti Groq) e si ripiega sull'altro se necessario.
   Il provider può conservare o usare i dati secondo le proprie condizioni. Le domande comuni riconosciute dal parser non chiamano il modello.

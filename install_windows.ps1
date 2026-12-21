@@ -109,7 +109,7 @@ Write-Host "     Fa anche da ripiego per la chat se il cloud non risponde. Downl
 Write-Host "     consigliata una GPU o un PC recente."
 Write-Host "  2) Modelli in cloud (Groq o Gemini): più efficienti, adatti anche a PC poco potenti, nessun download."
 Write-Host "     Serve la chiave API, da inserire in Impostazioni."
-Write-Host "     ATTENZIONE: le tue domande, gli impegni e il testo delle mail lette vengono inviati ai server del"
+Write-Host "     ATTENZIONE: ogni tua frase, gli impegni e il testo delle mail lette vengono inviati ai server del"
 Write-Host "     fornitore, che può conservarli o usarli secondo le proprie condizioni." -ForegroundColor Yellow
 Write-Host "  In entrambi i casi, con la voce Cartesia il testo letto ad alta voce passa dai suoi server."
 $AiChoice = ""

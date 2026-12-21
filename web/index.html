@@ -363,6 +363,12 @@
       <label>Chiave admin Cartesia (facoltativa) <span data-has="cartesia_admin_key"></span>
         <input type="password" name="cartesia_admin_key" autocomplete="off" placeholder="solo per leggere il saldo e riattivare Cartesia da sola">
       </label>
+      <label>Chiave API Tavily, per cercare sul web (facoltativa) <span data-has="tavily_api_key"></span>
+        <input type="password" name="tavily_api_key" autocomplete="off" placeholder="lascia vuoto per non cambiarla">
+      </label>
+      <label class="wide check"><input type="checkbox" name="web_search_enabled">
+        <span>Ricerca sul web · con la chiave Tavily, il modello decide a ogni frase se cercare (le risposte partono un po' dopo). Il testo da cercare viene inviato a Tavily anche se il modello è locale</span>
+      </label>
       <label class="wide check"><input type="checkbox" name="wake_enabled">
         <span>Attivazione vocale (wake-word) · riconosciuta in locale, il microfono resta aperto</span>
       </label>
@@ -383,7 +389,7 @@
             <option value="cloud">Modelli cloud (Groq/Gemini): adatti a PC modesti, i dati vengono condivisi</option>
           </select>
         </label>
-        <p class="tiny">Con i modelli cloud le tue domande, gli impegni e il testo delle mail lette vengono inviati al fornitore. Con la voce Cartesia le risposte passano dai suoi server anche in locale.</p>
+        <p class="tiny">Con i modelli cloud ogni tua frase (per capire che cosa chiedi), gli impegni e il testo delle mail lette vengono inviati al fornitore. Con la voce Cartesia le risposte passano dai suoi server anche in locale.</p>
         <ul id="account-list"></ul>
         <p class="tiny" id="account-status"></p>
         <button type="button" id="account-add">Aggiungi account…</button>

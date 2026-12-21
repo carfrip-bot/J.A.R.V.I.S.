@@ -37,6 +37,9 @@ KNOWLEDGE = re.compile(
     r"consigli|consigliami|consigliare|suggeriment\w*|esempio di|esempi di|differenza|storici|storico|storia|traduci|"
     r"in (?:francese|inglese|spagnolo|tedesco))\b"
 )
+# Cose del mondo: «dimmi le notizie di oggi» nomina un giorno ma non chiede il calendario.
+_WORLD = re.compile(r"\b(notizi\w*|notiziario|news|meteo|che tempo (?:fa|fara)|risultat\w*|quotazion\w*|classifica)\b")
+_OWN = re.compile(r"\b(impegn\w*|agenda|calendario|appuntament\w*|riunion\w*|mail|email|posta|pec|gmail|messagg\w*|inbox)\b")
 # Perché sia una richiesta (e non un'affermazione che nomina un'agenda): una domanda, un comando o un «ho».
 REQUEST = re.compile(
     r"\b(che impegn\w*|che appuntament\w*|che riunion\w*|quali|quanti|quante|quando|a che ora|dimm\w*|mostr\w*|controll\w*|"
@@ -205,7 +208,7 @@ def _day_words(text: str, today: date):
 
 def detect(text: str, today: date) -> Intent | None:
     t = normalize(text)
-    if not t or len(t.split()) > MAX_WORDS:
+    if not t or len(t.split()) > MAX_WORDS or (_WORLD.search(t) and not _OWN.search(t)):
         return None
     if learned := _learned_intent(text, today):
         return learned

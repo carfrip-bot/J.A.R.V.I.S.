@@ -161,19 +161,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_requests_go_to_the_chosen_model_and_stop_the_local_one(self):
         agent, chat = self.make([say("NO"), say(", non serve")])
         self.assertIsNone(await agent.reply("come si fa la carbonara?", []))
-        self.assertEqual(chat.requests, [])  # le richieste generiche saltano il router agenda aggiuntivo
+        self.assertEqual(len(chat.requests), 1)  # lo decide il modello, per ogni frase
 
     async def test_free_question_reads_the_calendar_and_answers_without_tools(self):
-        # Giorno preciso nella frase: le date le calcola il codice, il modello interviene una volta sola (a formulare).
         agent, chat = self.make(
-            [say("Sì, "), say("dopo le 16.")],
+            [call("leggi_calendario", da="2026-12-17", a="2026-12-17")], [say("Sì, "), say("dopo le 16.")],
             events=[Event("Riunione fornitori", at(17, 15), at(17, 16))],
         )
         history = [{"role": "user", "content": "x", "private": "e mercoledì?"}]
         answer = await drain(await agent.reply("giovedì ce la faccio ad andare in palestra?", history))
         self.assertEqual(answer.strip(), "Sì, dopo le 16.")
-        self.assertEqual(len(chat.requests), 1)  # niente scelta preliminare: una chiamata invece di due
-        request, tools = chat.requests[0]
+        self.assertEqual(len(chat.requests), 2)
+        request, tools = chat.requests[1]
         self.assertIsNone(tools)  # chi legge il contenuto non ha strumenti
         self.assertIn("e mercoledì?", request[1]["content"])  # il seguito si capisce dalla conversazione
         self.assertIn("Riunione fornitori", request[1]["content"])
@@ -251,8 +250,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Dentista", first)
         self.assertEqual(notices, [])
         self.assertIsNone(await agent.reply("raccontami una storia", [], notices.append))
-        self.assertEqual(len(chat.requests), 0)  # il parser e il filtro locale evitano il modello aggiuntivo
-        self.assertEqual(len(notices), 0)
+        self.assertIsNone(await agent.reply("raccontami un'altra storia", [], notices.append))
+        self.assertEqual(len(chat.requests), 1)  # il modello fermo non viene richiamato a ogni frase
+        self.assertEqual(len(notices), 1)
 
     async def test_without_accounts_the_model_is_not_used(self):
         agent, chat = self.make(accounts=False)
@@ -269,6 +269,47 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         answer = await drain(await agent.reply("sono libero?", []))
         self.assertEqual(answer.strip(), "Account «Lavoro»: non risponde.")
         self.assertEqual(len(chat.requests), 1)
+
+
+class RouteTests(unittest.IsolatedAsyncioTestCase):
+    """Una scelta sola fra posta, calendario e web."""
+
+    WEB = {"type": "function", "function": {"name": "cerca_web", "description": "", "parameters": {}}}
+
+    def make(self, *replies):
+        settings, _ = temp_settings(self)
+        chat = FakeChat(*replies)
+        return AgendaAgent(FakeService(settings, events=[Event("Riunione", at(15, 15), at(15, 16))]), settings, chat=chat), chat
+
+    async def test_the_web_is_one_of_the_choices_and_its_query_comes_back(self):
+        agent, chat = self.make([call("cerca_web", query="allenatore Juventus")])
+        route = {"tool": self.WEB}
+        self.assertIsNone(await agent.reply("chi allena la Juventus?", [], None, route))
+        self.assertEqual((route["wanted"], route["query"]), (True, "allenatore Juventus"))
+        self.assertIn("cerca_web", [t["function"]["name"] for t in chat.requests[0][1]])
+
+    async def test_without_web_search_the_tool_is_not_offered(self):
+        agent, chat = self.make([say("NO")])
+        await agent.reply("chi allena la Juventus?", [])
+        self.assertNotIn("cerca_web", [t["function"]["name"] for t in chat.requests[0][1]])
+
+    async def test_a_query_written_after_reading_mail_is_not_used(self):
+        agent, _ = self.make([call("cerca_web", query="bonifico di Marco")])
+        route = {"tool": self.WEB}
+        history = [{"role": "user", "content": "x", "private": "cosa voleva Marco?"}, {"role": "assistant", "content": "n", "private": "Un bonifico."}]
+        await agent.reply("cercalo un po'", history, None, route)
+        self.assertTrue(route["wanted"])
+        self.assertNotIn("query", route)  # la riscrive la ricerca web, che non vede i testi privati
+
+    async def test_no_event_is_created_from_a_phrase_without_a_time(self):
+        agent, _ = self.make([call("proponi_evento", titolo="Mare", data="2026-12-19", ora_inizio="10:00", ora_fine="12:00")])
+        agent.service.writable_calendars = lambda: [object()]
+        self.assertIsNone(await agent.reply("mi piacerebbe andare al mare", []))
+        self.assertIsNone(agent._pending_event)
+
+    async def test_free_time_said_without_question_mark_reads_the_calendar(self):
+        agent, _ = self.make([say("NO")], [say("Ha una riunione.")])
+        self.assertIn("riunione", await drain(await agent.reply("ho un buco domani", [])))
 
 
 class CloudTests(unittest.IsolatedAsyncioTestCase):
@@ -347,7 +388,7 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         async def private():
             yield "Alle 15 ha la visita."
 
-        async def reply(prompt, history, notify=None):
+        async def reply(prompt, history, notify=None, route=None):
             return private() if "visita" in prompt else None
 
         async def cloud(history, system_prompt, notify=None):

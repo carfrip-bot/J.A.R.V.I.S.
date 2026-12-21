@@ -24,6 +24,7 @@ DEFAULTS = {
     "wake_phrases": "ciao jarvis, svegliati jarvis",
     "agenda_enabled": True,  # «che impegni ho», «controlla le mail importanti»: risposte dagli account collegati
     "agenda_ai": "local",  # chi capisce le richieste su agenda e posta: "local" (Ollama) o "cloud" (Groq/Gemini)
+    "web_search_enabled": True,  # attiva solo se c'è anche la chiave Tavily
     "mail_vip": "",  # mittenti sempre importanti: indirizzi, domini o nomi separati da virgola
     "mail_days": 7,  # le mail non lette più vecchie non si contano
     "timezone": "",  # vuoto = fuso del computer
@@ -31,12 +32,14 @@ DEFAULTS = {
     "gemini_api_key": "",
     "cartesia_api_key": "",
     "cartesia_admin_key": "",
+    "tavily_api_key": "",
 }
 SECRETS = {
     "groq_api_key": "GROQ_API_KEY",
     "gemini_api_key": "GEMINI_API_KEY",
     "cartesia_api_key": "CARTESIA_API_KEY",
     "cartesia_admin_key": "CARTESIA_ADMIN_API_KEY",  # facoltativa: serve solo a leggere il saldo crediti
+    "tavily_api_key": "TAVILY_API_KEY",  # ricerca sul web
 }
 CHOICES = {
     "provider": {"groq", "gemini", "ollama"},

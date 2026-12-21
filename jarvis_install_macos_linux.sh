@@ -160,7 +160,7 @@ Chi deve capire le richieste su calendario e posta?
      consigliata una GPU o un PC recente.
   2) Modelli in cloud (Groq o Gemini): più efficienti, adatti anche a PC poco potenti, nessun download.
      Serve la chiave API, da inserire in Impostazioni.
-     ATTENZIONE: le tue domande, gli impegni e il testo delle mail lette vengono inviati ai server del
+     ATTENZIONE: ogni tua frase, gli impegni e il testo delle mail lette vengono inviati ai server del
      fornitore, che può conservarli o usarli secondo le proprie condizioni.
   In entrambi i casi, con la voce Cartesia il testo letto ad alta voce passa dai suoi server.
 TESTO

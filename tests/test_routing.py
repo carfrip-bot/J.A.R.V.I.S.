@@ -1,9 +1,7 @@
-"""Instradamento delle frasi: chat generica, lettura diretta del parser o consultazione del modello.
+"""Che cosa JARVIS decide da solo, senza modello, su un corpus etichettato.
 
-Misura, su un corpus etichettato, quante volte JARVIS sceglie il percorso sbagliato. Gli errori pesano in modo diverso:
-  - una frase generica letta come agenda (DIRECT) risponde con impegni mai chiesti: non deve succedere mai;
-  - una richiesta su agenda o posta mandata alla chat resta senza risposta vera: solo i limiti dichiarati;
-  - una frase generica che consulta il modello costa solo tempo: poche, e dichiarate.
+Il resto lo capisce il modello: la sua precisione si misura con tools/measure_routing.py. Qui si controlla che il parser
+non risponda con agenda o posta a frasi che non le chiedono, e che le richieste inequivocabili restino immediate.
 """
 
 import unittest
@@ -12,10 +10,9 @@ from zoneinfo import ZoneInfo
 
 import routing_corpus as corpus
 from jarvis.agenda.agent import AgendaAgent
-from jarvis.agenda import intent
+from jarvis.agenda import agent as agent_module, intent
 
 NOW = datetime(2026, 12, 14, 10, 0, tzinfo=ZoneInfo("Europe/Rome"))
-PRIVATE = [{"role": "user", "content": "(domanda)", "private": "che impegni ho"}, {"role": "assistant", "content": "(risposta)", "private": "Oggi hai un impegno."}]
 
 
 class FakeService:
@@ -45,38 +42,23 @@ class RoutingTests(unittest.TestCase):
         cls._dir.cleanup()
         intent._ALIAS_CACHE, intent._ALIAS_MTIME = {}, -1
 
-    def route(self, prompt, history=()):
-        self.agent._private_at = __import__("time").monotonic()  # un seguito vale solo subito dopo una risposta privata
-        if self.agent._direct_read(prompt):
-            return "direct"
-        return "consult" if self.agent._should_consult(prompt, list(history)) else "chat"
-
-    def wrong(self, phrases, accepted, history=()):
-        return [(p, self.route(p, history)) for p in phrases if self.route(p, history) not in accepted]
+    def read_by_parser(self, phrases):
+        return [p for p in phrases if self.agent._clear_read(p)]
 
     def test_generic_phrases_never_read_the_calendar_by_mistake(self):
-        self.assertEqual([p for p, r in self.wrong(corpus.CHAT, {"chat", "consult"}) if r == "direct"], [])
+        self.assertEqual(self.read_by_parser(corpus.CHAT + corpus.FOLLOWUPS_THAT_ARE_CHAT), [])
 
-    def test_generic_phrases_rarely_cost_a_model_call(self):
-        wasted = {p for p, r in self.wrong(corpus.CHAT, {"chat"})} - corpus.KNOWN_CHAT_TO_CONSULT
-        self.assertEqual(wasted, set())
+    def test_writing_is_never_taken_for_a_reading(self):
+        self.assertEqual(self.read_by_parser(corpus.CONSULT), [])
 
-    def test_agenda_and_mail_requests_are_never_left_to_the_chat(self):
-        missed = {p for p, r in self.wrong(corpus.AGENDA, {"direct", "consult"})} - corpus.KNOWN_AGENDA_TO_CHAT
-        self.assertEqual(missed, set())
+    def test_standard_requests_that_name_calendar_or_mail_need_no_model(self):
+        named = [p for p in corpus.DIRECT if agent_module._OWN_TERMS.search(intent.normalize(p))]
+        self.assertGreater(len(named), 20)
+        self.assertEqual([p for p in named if not self.agent._clear_read(p)], [])
 
-    def test_standard_requests_are_answered_by_the_parser_alone(self):
-        self.assertEqual(self.wrong(corpus.DIRECT, {"direct"}), [])
-
-    def test_writing_always_goes_through_the_model_never_the_reader(self):
-        self.assertEqual(self.wrong(corpus.CONSULT, {"consult"}), [])
-
-    def test_followups_stay_with_agenda_only_right_after_an_agenda_answer(self):
-        self.assertEqual(self.wrong(corpus.FOLLOWUPS_AFTER_AGENDA, {"direct", "consult"}, PRIVATE), [])
-        self.assertEqual(self.wrong(corpus.FOLLOWUPS_THAT_ARE_CHAT, {"chat"}, PRIVATE), [])
-        # senza una risposta privata appena data, lo stesso «e domani?» è una frase come le altre
-        self.agent._private_at = float("-inf")
-        self.assertEqual(self.agent._should_consult("e venerdì", PRIVATE), False)
+    def test_world_requests_are_left_to_the_model(self):
+        for phrase in ("dimmi le notizie di oggi", "dimmi il meteo di domani", "cosa ho mangiato oggi"):
+            self.assertFalse(self.agent._clear_read(phrase), phrase)
 
     def test_the_router_itself_is_cheap_even_on_pasted_text(self):
         import time
@@ -84,7 +66,7 @@ class RoutingTests(unittest.TestCase):
         text = "ho una mail da scrivere domani alle 9 per il cliente " * 400  # circa 20 000 caratteri
         started = time.perf_counter()
         for _ in range(5):
-            self.route(text)
+            self.agent._clear_read(text)
         self.assertLess((time.perf_counter() - started) / 5, 0.1)
 
 

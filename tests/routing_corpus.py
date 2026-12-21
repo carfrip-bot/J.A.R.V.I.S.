@@ -1,13 +1,13 @@
-"""Frasi etichettate per misurare l'instradamento di JARVIS (tests/test_routing.py).
+"""Frasi etichettate per misurare l'instradamento di JARVIS (tools/measure_routing.py e tests/test_routing.py).
 
 Etichette:
-  CHAT     deve restare alla chat generica: nessun accesso ad agenda o posta, nessuna chiamata extra al modello
-  DIRECT   il parser risponde da solo, senza modello
-  AGENDA   riguarda agenda o posta: percorso diretto o consultazione, mai la chat
-  CONSULT  scrittura o bozze: deve passare dal modello
+  CHAT     non deve leggere agenda o posta (chiacchiere, oppure ricerca sul web)
+  DIRECT, AGENDA   riguardano agenda o posta
+  CONSULT  scrittura o bozze
   FOLLOWUPS_*  frasi dette subito dopo una risposta su agenda o posta
+  WEB      servono informazioni dal web
 
-Per ampliare la copertura aggiungi le frasi che JARVIS sbaglia nell'uso reale: il test fallisce finché la regola non le gestisce.
+Per ampliare la copertura aggiungi le frasi che JARVIS sbaglia nell'uso reale e rilancia tools/measure_routing.py.
 """
 
 CHAT = [
@@ -429,7 +429,9 @@ FOLLOWUPS_THAT_ARE_CHAT = [
     'basta così',
 ]
 
-# Limiti noti: frasi davvero ambigue che oggi vanno alla chat o consultano un modello a vuoto. Restano qui, dichiarate,
-# invece di sparire dalle misure.
-KNOWN_AGENDA_TO_CHAT = {"il dentista è giovedì o venerdì", "ho ricevuto il preventivo"}
-KNOWN_CHAT_TO_CONSULT = {"ho un appuntamento con il destino"}
+WEB = [
+    "chi allena la Juventus?", "a quanto sta il bitcoin?", "quando suona Vasco ad Ancona?", "l'Inter ha giocato bene ieri sera?",
+    "è già uscito il nuovo iPhone?", "la superstrada per Civitanova è aperta?", "quanto costa oggi un litro di benzina?",
+    "che film danno al cinema stasera a Macerata?", "che eventi ci sono a Roma questo weekend", "che notizie ci sono oggi",
+    "che tempo farà sabato a milano",
+]

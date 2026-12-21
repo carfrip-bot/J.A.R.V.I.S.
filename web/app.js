@@ -353,6 +353,25 @@ const handlers = {
     if (!app.voice) caption(app.bubble.textContent.slice(-90));
   },
 
+  sources(data) {
+    if (!app.bubble) return;
+    const box = document.createElement("div");
+    box.className = "sources";
+    box.append("Fonti: ");
+    data.sources.forEach((source, index) => {
+      if (!/^https?:\/\//.test(source.url)) return;
+      const link = document.createElement("a");
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = new URL(source.url).hostname.replace(/^www\./, "");
+      link.title = source.title;
+      box.append(index ? " · " : "", link);
+    });
+    app.bubble.append(box);
+    $("#messages").scrollTop = $("#messages").scrollHeight;
+  },
+
   audio(data) {
     if (data.seq === 0) setText("t-voice", ms(data.since_start_ms));
     setText("t-synth", ms(data.synth_ms));
@@ -600,6 +619,7 @@ async function openSettings() {
   for (const name of ["provider", "tts_engine", "speed", "quality", "city", "wake_phrases", "agenda_ai"]) form[name].value = s[name];
   form.wake_enabled.checked = s.wake_enabled;
   form.agenda_enabled.checked = s.agenda_enabled;
+  form.web_search_enabled.checked = s.web_search_enabled;
   form.mail_vip.value = s.mail_vip;
   setText("account-status", "");
   loadAccounts().catch((e) => setText("account-status", `Account non disponibili: ${e.message}`));
@@ -624,6 +644,7 @@ async function saveSettings() {
     wake_enabled: form.wake_enabled.checked,
     wake_phrases: form.wake_phrases.value,
     agenda_enabled: form.agenda_enabled.checked,
+    web_search_enabled: form.web_search_enabled.checked,
     agenda_ai: form.agenda_ai.value,
     mail_vip: form.mail_vip.value,
   };
@@ -633,7 +654,7 @@ async function saveSettings() {
   for (const name of PROVIDERS) {
     if (form[`model_${name}`].value.trim()) patch[`${name}_model`] = form[`model_${name}`].value.trim();
   }
-  for (const name of ["groq_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key"]) {
+  for (const name of ["groq_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key", "tavily_api_key"]) {
     if (form[name].value.trim()) patch[name] = form[name].value.trim();
     form[name].value = "";
   }
