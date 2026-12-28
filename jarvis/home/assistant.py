@@ -60,7 +60,8 @@ def toolbox(catalog, rules: str, startable: set) -> dict:
             "azione": {"type": "string", "enum": list(ACTIONS)},
             "valore": {"type": "number", "description": "solo se serve: percentuale di luminosità o apertura, oppure gradi"},
         }, ("dispositivi", "azione")),
-        _tool("stato_casa", "Legge lo stato di dispositivi e sensori.", {
+        _tool("stato_casa", "Legge lo stato di dispositivi e sensori. Per domande generali («che cosa è acceso?») indica tutti "
+              "i dispositivi di quel tipo, anche quelli che nell'elenco risultano spenti, e il filtro.", {
             "dispositivi": codes, "filtro": {"type": "string", "enum": list(FILTERS)},
         }, ("dispositivi",)),
         _tool("chiedi_chiarimento", "Fa una domanda breve all'utente, dandogli del lei.", {"domanda": {"type": "string"}}, ("domanda",)),
