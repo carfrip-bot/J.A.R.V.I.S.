@@ -110,3 +110,19 @@ class HouseRulesTests(HomeCase):
         self.settings.path.write_text(json.dumps({"home_routines": OLD_DEFAULTS["home_routines"][0]}), encoding="utf-8")
         upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
         self.assertEqual(upgraded["home_routines"], DEFAULTS["home_routines"])
+
+
+class AbatJourTests(HomeCase):
+    """La presa si chiama «Bajour», ma chi trascrive scrive «abat jour»."""
+
+    def bajour_house(self):
+        sim = house()
+        sim.entities["switch.bajour"] = _state("switch.bajour", "off", friendly_name="Bajour")
+        return sim
+
+    async def test_every_spelling_reaches_the_plug(self):
+        for phrase in ("accendi la bajour", "accendi l'abat jour", "Accendi l'abat-jour.", "accendi l'abajur", "accendi la bagiù",
+                       "accendi l'abbajour"):
+            talk = self.build(self.bajour_house())
+            await talk.say(phrase)
+            self.assertEqual([data["entity_id"] for _, _, data in self.sim.calls], ["switch.bajour"], phrase)

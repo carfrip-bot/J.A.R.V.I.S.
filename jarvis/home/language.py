@@ -105,7 +105,8 @@ def norm(text: str) -> str:
     text = re.sub(r"\bper cento\b", "percento", text)
     text = re.sub(r"\baria condizionata\b", "condizionatore", text)
     text = re.sub(r"\bpompa di calore\b", "climatizzatore", text)
-    text = re.sub(r"\babat jour\b", "abatjour", text)
+    # «abat-jour», «abajour», «bajour», «bagiù»…: il riconoscimento vocale la scrive ogni volta in modo diverso
+    text = re.sub(r"\b(?:ab{1,2}at? ?(?:j|gi)o?ur|ba(?:j|gi)o?ur?)\b", "abatjour", text)
     text = re.sub(r"\b(?:televisione|televisore|televisori)\b", "tv", text)
     return " ".join(text.split())
 

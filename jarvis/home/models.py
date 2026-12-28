@@ -34,7 +34,7 @@ class Entity:
 CONTROL_DOMAINS = {"light", "switch", "fan", "cover", "climate", "lock", "scene", "media_player", "input_boolean"}
 READ_DOMAINS = CONTROL_DOMAINS | {"sensor", "binary_sensor", "alarm_control_panel", "vacuum", "water_heater", "humidifier"}
 
-LIGHT_WORDS = ("luce", "luci", "lampada", "lampadario", "faretto", "faretti", "applique", "plafoniera", "abat jour", "abatjour", "illuminazione")
+LIGHT_WORDS = ("luce", "luci", "lampada", "lampadario", "faretto", "faretti", "applique", "plafoniera", "abat jour", "abat-jour", "abatjour", "abajour", "bajour", "illuminazione")
 GATE_WORDS = ("cancello", "cancelli", "garage", "basculante", "portone", "saracinesca")
 FAN_WORDS = ("ventilatore", "ventola", "aspiratore", "estrattore")
 COVER_WORDS = ("tapparella", "tapparelle", "serranda", "serrande", "persiana", "persiane", "tenda", "tende", "veneziana", "oscurante", "velux", "lucernario")
