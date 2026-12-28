@@ -174,8 +174,8 @@ La precisione dipende dal modello: si misura con `python tools/measure_routing.p
 Gli account si aggiungono da Impostazioni → Posta e calendario (e si provano con «Prova»). IMAP resta in **sola lettura**;
 Google OAuth può leggere e inviare Gmail e creare eventi Calendar. Prima di inviare, JARVIS mostra destinatario, oggetto e testo
 e aspetta una conferma esplicita. Può aggiungere eventi ai calendari CalDAV, Google Calendar OAuth e Microsoft quando gli racconti
-un impegno futuro o chiedi di inserirlo. Se mancano titolo, giorno, orario o durata, te li chiede uno alla volta; gli indirizzi
-iCal restano in sola lettura.
+un impegno futuro o chiedi di inserirlo. Se mancano titolo, giorno, orario o durata, te li chiede uno alla volta; prima di scrivere
+rilegge l'evento e aspetta un «sì» (si può ancora correggere: «fallo alle 11»). Gli indirizzi iCal restano in sola lettura.
 
 | Tipo | Per | Credenziali |
 |---|---|---|
@@ -236,6 +236,9 @@ del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa
 - Dopo ogni comando **controlla lo stato** e dice «fatto» solo se è vero. Se il dispositivo non risponde lo dice; una tapparella in
   movimento è «si sta chiudendo», non «chiusa»; un cancello a impulso è «impulso inviato», non «aperto».
 - Un relè Shelly che accende una luce (uno `switch` chiamato «Luce garage») è una luce per chi parla.
+- Le richieste per posta e agenda restano loro: in «scrivi a Marco di spegnere le luci» lo spegnimento è il messaggio.
+- Impostazioni e diagnostica dei dispositivi (blocco bambini, LED, temperatura interna di un relè) ed entità nascoste in Home
+  Assistant non si vedono e non si comandano.
 - Non si comanda ciò che è ambiguo o rimandato: «non spegnere…», «domani alle 7 accendi…», «quando esco spegni…» non fanno nulla
   (la programmazione si fa con le automazioni di Home Assistant).
 
@@ -253,7 +256,7 @@ del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa
   JARVIS dalle impostazioni, per provare anche interfaccia e voce.
 - I test (`tests/test_home_*.py`) usano lo stesso simulatore.
 
-**Quando installi Home Assistant**: assegna i dispositivi alle stanze (JARVIS legge le stanze da Home Assistant: «la luce del
+**Quando installi Home Assistant**: crea il token con un utente **amministratore** (solo così JARVIS legge le stanze), assegna i dispositivi alle stanze (JARVIS legge le stanze da Home Assistant: «la luce del
 soggiorno» funziona solo se la luce è nella stanza Soggiorno o si chiama così), dai nomi chiari («Luce cucina», «Tapparella camera
 da letto») e usa `http://` sulla rete di casa: un certificato HTTPS non valido fa fallire il collegamento. Se Home Assistant è
 molto vecchio e non legge le stanze, i comandi funzionano con i nomi dei dispositivi.

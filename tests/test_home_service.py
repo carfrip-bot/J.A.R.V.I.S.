@@ -459,5 +459,96 @@ class ConnectionTests(HomeCase):
         self.assertEqual(await talk.say("spegni la luce della cucina"), ["Luce cucina spenta."])
 
 
+class OtherRequestsTests(HomeCase):
+    """Posta, agenda e promemoria nominano cose di casa senza chiedere di comandarle."""
+
+    async def test_messages_events_and_reminders_are_left_to_the_agenda(self):
+        talk = self.build()
+        for phrase in ("scrivi una mail a Marco e digli di spegnere le luci della cucina prima di uscire",
+                       "scrivi a Marco di accendere la luce della cucina", "scrivi una mail al tecnico: deve venire ad aprire il cancello",
+                       "manda un messaggio ad Anna, chiudi la tapparella", "dille di spegnere tutto", "chiedi a Marco di accendere il riscaldamento",
+                       "ricordami domani di accendere il riscaldamento", "devo ricordarmi di chiudere il garage",
+                       "segna in calendario: controllare la caldaia", "metti in agenda spegnere il riscaldamento",
+                       "c'è una mail che parla del cancello aperto?", "il cancello è rotto, scrivi a Marco"):
+            self.assertIsNone(await talk.say(phrase), phrase)
+        self.assertEqual(self.sim.calls, [])
+
+    async def test_a_device_named_like_one_of_those_words_still_works(self):
+        from jarvis.home.simulator import _state
+        states = [_state("light.posta", "off", friendly_name="Luce posta"), _state("light.scrivania", "off", friendly_name="Lampada scrivania")]
+        talk = self.build(HomeSimulator(states, {}))
+        self.assertEqual(await talk.say("accendi la luce della posta"), ["Luce posta accesa."])
+        self.assertEqual(await talk.say("è accesa la luce della posta?"), ["Luce posta: accesa."])
+        self.assertEqual(await talk.say("accendi la lampada della scrivania"), ["Lampada scrivania accesa."])
+
+
+class PendingQuestionTests(HomeCase):
+    async def test_one_yes_is_enough_after_a_double_command(self):
+        talk = self.build()
+        reply = await talk.say("accendi la luce della cucina e apri il cancello")
+        self.assertEqual(reply[0], "Luce cucina accesa.")
+        self.assertIn("Dimmi «sì»", reply[1])
+        self.assertEqual(await talk.say("sì"), ["Impulso inviato a Cancello."])
+
+    async def test_a_yes_meant_for_the_agenda_drops_the_gate_question(self):
+        talk = self.build()
+        await talk.say("apri il cancello")
+        talk.history += [{"role": "user", "content": "x", "private": "scrivi a Marco"},
+                         {"role": "assistant", "content": "n", "private": "Bozza email pronta."}]
+        self.assertIsNone(await self.service.reply("sì", talk.history, waiting=True))
+        self.assertIsNone(await self.service.reply("sì", talk.history))  # la conferma del cancello è decaduta
+        self.assertEqual(self.sim.calls, [])
+
+    async def test_a_question_is_answered_only_right_after_it(self):
+        talk = self.build()
+        await talk.say("spegni la luce del soggiorno")
+        self.assertIsNone(await talk.say("leggi la prima mail"))
+        await talk.say("spegni la luce del soggiorno")
+        self.assertIsNone(await talk.say("qual è il primo numero primo"))
+        await talk.say("spegni la luce del soggiorno")
+        self.assertIsNone(await talk.say("qual è la prima?"))
+        await talk.say("spegni la luce del soggiorno")
+        talk.history += [{"role": "user", "content": "x"}, {"role": "assistant", "content": "Le tre."}]
+        self.assertIsNone(await talk.say("la seconda"))
+        self.assertEqual(self.sim.calls, [])
+
+
+class ChoiceWordingTests(HomeCase):
+    async def test_an_ordinal_with_a_few_words_around_still_chooses(self):
+        for answer in ("intendo la seconda", "no, l'ultima", "la seconda lampada, grazie"):
+            talk = self.build()
+            await talk.say("spegni la luce del soggiorno")
+            self.assertEqual(await talk.say(answer), ["Lampada divano spenta."], answer)
+
+
+class AuxiliaryEntityTests(HomeCase):
+    def house(self):
+        from jarvis.home.simulator import _state, default_house
+        states, areas = default_house()
+        states += [_state("switch.cucina_blocco", "off", friendly_name="Luce cucina blocco bambini"),
+                   _state("switch.cucina_rele", "off", friendly_name="Luce cucina relè"),
+                   _state("sensor.cucina_interna", "58", friendly_name="Luce cucina temperatura", device_class="temperature")]
+        areas |= {"switch.cucina_blocco": "Cucina", "switch.cucina_rele": "Cucina", "sensor.cucina_interna": "Cucina"}
+        sim = HomeSimulator(states, areas)
+        sim.categories = {"switch.cucina_blocco": "config", "sensor.cucina_interna": "diagnostic"}
+        sim.hidden = {"switch.cucina_rele"}
+        return sim
+
+    async def test_settings_diagnostics_and_hidden_entities_are_not_devices(self):
+        talk = self.build(self.house())
+        self.assertEqual(await talk.say("accendi le luci della cucina"), ["Luce cucina accesa."])
+        self.assertNotIn("58", str(await talk.say("quanti gradi ci sono in cucina")))  # la temperatura interna del relè non è la stanza
+        await talk.say("spegni tutto")
+        self.assertNotIn("cucina_blocco", str(self.sim.calls))
+        self.assertNotIn("cucina_rele", str(self.sim.calls))
+
+    async def test_without_the_registry_the_house_still_works_and_the_test_button_says_so(self):
+        talk = self.build()
+        self.sim.registry_ok = False
+        self.assertEqual(await talk.say("accendi la luce della cucina"), ["Luce cucina accesa."])
+        self.assertIn("Dispositivi da non toccare", await self.service.test())
+        self.sim.registry_ok = True
+        self.assertNotIn("Dispositivi da non toccare", await self.service.test())
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,10 @@
-"""Client di Home Assistant via API REST con token di accesso a lunga durata.
+"""Client di Home Assistant con token di accesso a lunga durata.
 
-Solo richieste HTTP documentate: stati, servizi, configurazione e un template per le stanze (l'API REST non dice in che stanza sta
-un'entità, ma il motore di template sì).
+API REST per stati, servizi, configurazione e un template per le stanze (l'API REST non dice in che stanza sta un'entità, ma il
+motore di template sì). Una sola domanda sulla WebSocket, per sapere quali entità sono impostazioni, diagnostica o nascoste.
 """
 
+import asyncio
 import re
 from urllib.parse import quote, urlparse
 
@@ -119,6 +120,28 @@ class HomeClient:
         except HomeError:
             return {}
         return parse_areas(response.text) if response.status == 200 else {}
+
+    async def auxiliary(self) -> set[str] | None:
+        """Le entità che Home Assistant tiene in disparte: impostazioni e diagnostica dei dispositivi (blocco bambini, LED,
+        temperatura interna di un relè) ed entità nascoste. None se non si riesce a leggerlo. Non serve essere amministratore."""
+        async def ask():
+            async with self.http.websocket("ws" + self.base[4:] + "/api/websocket") as socket:
+                await socket.receive_json()  # auth_required
+                await socket.send_json({"type": "auth", "access_token": self.token})
+                if (await socket.receive_json()).get("type") != "auth_ok":
+                    return None
+                await socket.send_json({"id": 1, "type": "config/entity_registry/list_for_display"})
+                answer = await socket.receive_json()
+                if not answer.get("success"):
+                    return None
+                # «ec» c'è solo per le impostazioni e la diagnostica, «hb» per le entità nascoste
+                return {str(e["ei"]) for e in answer["result"]["entities"] if "ec" in e or e.get("hb")}
+
+        try:
+            return await asyncio.wait_for(ask(), 10)
+        except Exception as exc:  # senza il registro si va avanti: è un di più
+            print(f"[home] registro delle entità non letto ({type(exc).__name__})")
+            return None
 
     async def call(self, domain: str, service: str, data: dict) -> None:
         response = await self._call("POST", f"/api/services/{quote(domain)}/{quote(service)}", data, timeout=15)

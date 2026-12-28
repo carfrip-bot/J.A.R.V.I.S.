@@ -105,5 +105,46 @@ class HomeTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("La domotica non è collegata", self.cloud_seen[0][1])
 
 
+class HomeAndAgendaTests(unittest.IsolatedAsyncioTestCase):
+    """Casa e posta nella stessa conversazione, con l'agente vero: ogni «sì» e ogni testo vanno a chi li ha chiesti."""
+
+    make_home, say = HomeTurnTests.make, HomeTurnTests.say
+
+    def make(self):
+        self.make_home()
+        agent, self.sent = self.state.agent, []
+        del agent.reply  # torna l'agente vero
+
+        async def decide(prompt, history, pending_event=None, pending_email=None, web=None):
+            if prompt.startswith("scrivi"):
+                return [("prepara_email", {"destinatario": "anna@example.com"})]
+            return [("prepara_email", {"oggetto": "Avviso", "testo": prompt})] if pending_email else []
+
+        async def send_mail(to, subject, body, cc=""):
+            self.sent.append(body)
+            return "posta"
+
+        agent.decide, agent.service.send_mail = decide, send_mail
+        agent.service.writable_mail = lambda: [object()]
+        agent._has_accounts = lambda: True
+
+    async def test_yes_sends_the_mail_and_never_opens_the_gate(self):
+        self.make()
+        await self.say("apri il cancello")
+        await self.say("scrivi a anna@example.com")
+        await self.say("spegni le luci prima di uscire")  # è il testo appena chiesto, non un ordine
+        await self.say("sì")
+        await self.say("sì")
+        self.assertEqual(self.sent, ["spegni le luci prima di uscire"])
+        self.assertNotIn("switch", [call[0] for call in self.sim.calls])
+        self.assertEqual(self.sim.calls, [])
+
+    async def test_home_commands_work_again_once_the_text_has_been_given(self):
+        self.make()
+        await self.say("scrivi a anna@example.com")
+        await self.say("arrivo alle otto")
+        await self.say("accendi la luce della cucina")
+        self.assertEqual(self.sim.entities["light.cucina"]["state"], "on")
+
 if __name__ == "__main__":
     unittest.main()

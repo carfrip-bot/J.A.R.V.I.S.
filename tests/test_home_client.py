@@ -87,5 +87,31 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("area_name(s.entity_id)", AREAS_TEMPLATE)
 
 
+class RegistryOverRealWebSocketTests(unittest.IsolatedAsyncioTestCase):
+    """Il trasporto vero (aiohttp) contro il finto Home Assistant: autenticazione e registro sulla WebSocket."""
+
+    async def test_registry_is_read_and_a_wrong_token_is_not_fatal(self):
+        import sys
+        from pathlib import Path
+
+        from aiohttp.test_utils import TestServer
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        from fake_home_assistant import make_app
+
+        from jarvis.agenda.http import Http
+        from jarvis.home.client import HomeClient
+        from jarvis.home.simulator import HomeSimulator
+
+        sim = HomeSimulator()
+        sim.categories, sim.hidden = {"switch.lavatrice": "config"}, {"light.cucina"}
+        server, http = TestServer(make_app(sim)), Http()
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        self.addAsyncCleanup(http.close)
+        url = str(server.make_url("/"))
+        self.assertEqual(await HomeClient(http, url, sim.token).auxiliary(), {"switch.lavatrice", "light.cucina"})
+        self.assertIsNone(await HomeClient(http, url, "sbagliato").auxiliary())
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ from .models import CONTROL_DOMAINS, Action, Entity, classify
 
 MAX_TARGETS = 80
 MAX_OPTIONS = 4
+_GENERIC = stem("luce")  # ogni lampada è una luce: avere «luce» nel nome non distingue un dispositivo dagli altri
 
 # per un comando di ogni verbo: quali classi di dispositivo hanno senso
 COMPAT = {
@@ -153,13 +154,16 @@ def _pool(catalog: Catalog, s: Surface) -> list:
     return pool
 
 
-def _pick(catalog: Catalog, pool: list, group, plural: bool):
-    """(dispositivi trovati, ambigui?, parole non spiegate come le ha dette l'utente)."""
+def _pick(catalog: Catalog, pool: list, group, plural: bool, many: bool):
+    """(dispositivi trovati, ambigui?, parole non spiegate come le ha dette l'utente).
+
+    `plural`: vanno bene più dispositivi; `many`: l'utente ne ha nominati più d'uno («le luci», «tutte»)."""
     wanted = _phrase_tokens(group)
     kind_stems = _kind_stems(group)
     spoken = {item[1]: item[-1] for item in group if item[0] == "name"} | {item[2]: item[-1] for item in group if item[0] == "kind"}
     if not wanted:
-        narrowed = [e for e in pool if kind_stems & catalog.full_name(e)] if kind_stems else []
+        specific = set() if many else kind_stems - {_GENERIC}
+        narrowed = [e for e in pool if specific & catalog.full_name(e)] if specific else []
         if len(narrowed) == 1:
             pool = narrowed  # «il condizionatore»: uno solo ha quella parola nel nome
         return pool, (len(pool) > 1 and not plural), []
@@ -192,7 +196,7 @@ def resolve(s: Surface, catalog: Catalog, sensitive_mode: str = "confirm"):
     # Una domanda («quanti gradi ci sono in camera») risponde con tutto ciò che corrisponde: non serve scegliere.
     plural = s.plural or s.everything or s.verb == "status"
     found: list[Entity] = []
-    picked = [_pick(catalog, pool, group, plural) for group in groups]
+    picked = [_pick(catalog, pool, group, plural, s.plural or s.everything) for group in groups]
     for winners, _, missing in picked:
         if not winners:
             if not s.hard:

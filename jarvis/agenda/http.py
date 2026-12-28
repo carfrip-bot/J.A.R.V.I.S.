@@ -56,6 +56,10 @@ class Http:
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise SourceError(f"Connessione non riuscita ({type(exc).__name__}).") from exc
 
+    def websocket(self, url: str):
+        """Connessione WebSocket, da usare con «async with»."""
+        return self._client().ws_connect(url, max_msg_size=MAX_BYTES)
+
     async def close(self):
         if self._session is not None and not self._session.closed:
             await self._session.close()

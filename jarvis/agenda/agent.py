@@ -33,6 +33,10 @@ DAY_STARTS, DAY_ENDS = 8, 22  # ore fra cui ha senso parlare di tempo libero
 _ONLY_PHRASES = "per agenda e posta, per ora, capisco solo le richieste più comuni."
 MODEL_DOWN = {"local": f"Il modello locale non risponde: {_ONLY_PHRASES}", "cloud": f"I modelli cloud non rispondono: {_ONLY_PHRASES}"}
 _DATE = re.compile(rf"\b(\d{{1,2}})(?:\s+({'|'.join(MONTHS)})(?:\s+(\d{{4}}))?|/(\d{{1,2}})/(\d{{4}}))\b", re.I)
+_EVENT_YES = re.compile(
+    r"(?:(?:si|ok|okay|va bene|certo|certamente) )?(?:si|ok|okay|va bene|certo|certamente|esatto|perfetto|confermo|confermato|procedi|"
+    r"aggiungi|aggiungilo|fallo|segnalo|salvalo)(?: pure)?(?: grazie| per favore)?")
+_STARTS_WITH_YES = re.compile(r"(?:si|ok|okay|va bene|certo|confermo|procedi|aggiungi\w*)\b")
 _EVENT_MUTATION = MUTATION  # forme esplicite («metti», «segna», «ricordami»…): in intent.py
 _PLAN_STATEMENT = re.compile(r"\b(devo|dovro|dovrei|ho\s+(?:(?:un|una|l|la|il|lo)\s+)?(?:impegn\w*|appuntament\w*|riunion\w*|visita|colloquio|esame|incontro|lezione|viaggio|cena|pranzo|dentista|medico)|andro|vado|passo|porto|inizio)\b")
 _CALENDAR_LOOKUP = re.compile(r"\b(quando|che|quali|dimmi|mostra|controlla|guarda|libero|libera|impegn\w*|in calendario|cosa ho|quanti)\b")
@@ -76,6 +80,9 @@ _FUTURE_TIME = re.compile(
 _OWN_TERMS = re.compile(r"\b(impegn\w*|appuntament\w*|riunion\w*|calendario|agenda|giornata|mail|email|e mail|posta|pec|gmail|inbox)\b")
 _WORLD_TERMS = re.compile(r"\b(notizi\w*|news|meteo|internet|web|online|tv)\b")
 _TIME_OF_DAY = re.compile(r"\b(stamattina|stasera|stanotte|weekend|fine settimana)\b")
+
+
+_ASK_ADDRESS = "Qual è l'indirizzo email del destinatario?"
 
 
 def _says_when_or_asks_to_add(text: str) -> bool:
@@ -155,8 +162,8 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
             ) if pending_event.get(key) not in (None, "")
         ) or "nessun dato ancora raccolto"
         pending = (
-            "\nL'utente sta completando questo stesso evento: " + known + ". "
-            "La sua ultima risposta va interpretata come dettagli mancanti dell'evento, non come una nuova richiesta. "
+            "\nL'utente sta completando o correggendo questo stesso evento: " + known + ". "
+            "La sua ultima risposta va interpretata come dettagli dell'evento, non come una nuova richiesta. "
             "Conserva i dati noti e usa proponi_evento con i valori aggiornati."
         )
     if pending_email:
@@ -453,6 +460,21 @@ class AgendaAgent:
         self._expire_pending()
         return any(self._pending.values())
 
+    def awaits_text(self, history: list[dict]) -> bool:
+        """JARVIS ha appena chiesto un testo libero (oggetto o corpo di una mail, titolo di un evento): la risposta può contenere
+        qualsiasi parola, anche «spegni le luci», e non è un ordine."""
+        self._expire_pending()
+        draft, event = self._pending_email, self._pending_event
+        return bool(
+            (draft and not draft.get("ready") and draft["question"] != _ASK_ADDRESS and self._asked_last(history, draft["question"]))
+            or (event and not event["titolo"] and self._asked_last(history, event["question"])))
+
+    @staticmethod
+    def _asked_last(history: list[dict], question: str) -> bool:
+        if not history or history[-1].get("role") != "assistant":
+            return False
+        return str(history[-1].get("private") or history[-1].get("content") or "").strip() == question.strip()
+
     @staticmethod
     def _wants_to_send(text: str, prompt: str) -> bool:
         """«Scrivi una mail a Marco» sì; «scrivimi un'email di presentazione» è un testo da scrivere, non un invio."""
@@ -566,34 +588,43 @@ class AgendaAgent:
         if self._pending_event:
             pending = self._pending_event
             answer = normalize(prompt).strip()
-            if re.fullmatch(r"(no|no grazie|annulla(?: l evento)?|annullalo|lascia stare|no lascia stare|non aggiungere(?: l evento)?|cancella(?: l evento)?)", answer):
+            if re.fullmatch(r"(no|no grazie|annulla(?: l evento)?|annullalo|lascia stare|no lascia stare|(?:no )?non aggiunger(?:e|lo)(?: l evento)?|cancella(?: l evento)?)", answer):
                 self._pending_event = None
                 return self._literal("Va bene, non ho aggiunto l'evento.")
-            if self._clear_read(prompt):
+            confirming = pending["state"] == "confirming"
+            if confirming and _EVENT_YES.fullmatch(answer):
+                # Come per le mail: si scrive solo subito dopo la domanda, un «ok» detto per altro non basta.
+                if not self._asked_last(history, pending["question"]):
+                    return self._literal(pending["question"])
                 self._pending_event = None
+                return await self._create_event(pending["event"])
+            if self._clear_read(prompt):
+                if not confirming:  # un evento pronto resta in attesa: si può guardare il calendario prima di confermare
+                    self._pending_event = None
                 return self.service.answer(prompt)
-            if pending["state"] == "collecting":
-                mode = self._mode()
-                try:
-                    calls = await asyncio.wait_for(self.decide(prompt, history, pending), DECIDE_TIMEOUT_S)
-                except Exception as exc:
-                    self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
-                    print(f"[agenda] chiarimento evento non riuscito ({mode}): {exc!r}")
-                    if notify:
-                        notify(MODEL_DOWN[mode])
-                    return None
-                proposal = next((args for name, args in calls if name == "proponi_evento"), None)
-                if proposal is not None:
-                    return await self._propose_event(proposal)
-                email_proposal = next((args for name, args in calls if name == "prepara_email"), None)
-                if email_proposal is not None:
+            mode = self._mode()
+            try:
+                calls = await asyncio.wait_for(self.decide(prompt, history, pending), DECIDE_TIMEOUT_S)
+            except Exception as exc:
+                self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
+                print(f"[agenda] chiarimento evento non riuscito ({mode}): {exc!r}")
+                if notify:
+                    notify(MODEL_DOWN[mode])
+                calls = None
+            proposal = next((args for name, args in calls or [] if name == "proponi_evento"), None)
+            if proposal is not None:
+                return await self._propose_event(proposal)
+            email_proposal = next((args for name, args in calls or [] if name == "prepara_email"), None)
+            if email_proposal is not None:
+                self._pending_event = None
+                return self._prepare_email(email_proposal)
+            if calls:
+                if not confirming:
                     self._pending_event = None
-                    return self._prepare_email(email_proposal)
-                if calls:
-                    self._pending_event = None
-                    return self._answer(prompt, history, calls)
-                return None  # non riguarda l'evento: risponde la chat, l'evento resta fino alla scadenza
-            self._pending_event = None
+                return self._answer(prompt, history, calls)
+            if confirming and _STARTS_WITH_YES.match(answer):
+                return self._literal(pending["question"])  # un sì detto in altre parole: la chat non deve fingere di aver scritto
+            return None  # non riguarda l'evento: risponde la chat, l'evento resta fino alla scadenza
         if self._clear_read(prompt):
             # Per le richieste inequivocabili si risponde subito, senza due passaggi del modello.
             return self.service.answer(prompt)
@@ -659,7 +690,7 @@ class AgendaAgent:
         cc_addresses = [address for _, address in getaddresses(cc_parts)]
         if (not recipient_addresses or any(not email_pattern.fullmatch(address) for address in recipient_addresses)
                 or any(not email_pattern.fullmatch(address) for address in cc_addresses)):
-            draft["question"] = "Qual è l'indirizzo email del destinatario?"
+            draft["question"] = _ASK_ADDRESS
         elif not draft["oggetto"]:
             draft["question"] = "Che oggetto vuoi usare?"
         elif not draft["testo"]:
@@ -681,13 +712,20 @@ class AgendaAgent:
         sources = self.service.writable_calendars()
         if not sources:
             return self._literal("Non posso aggiungerlo: i calendari collegati tramite indirizzo iCal sono in sola lettura. Collega un account CalDAV, Google OAuth o Microsoft con permessi di scrittura.")
-        previous = self._pending_event if self._pending_event and self._pending_event["state"] == "collecting" else {}
+        previous = self._pending_event or {}
         item = {
             "state": "collecting", "titolo": previous.get("titolo", ""),
             "data": previous.get("data"), "ora_inizio": previous.get("ora_inizio"),
             "ora_fine": previous.get("ora_fine"), "durata_minuti": previous.get("durata_minuti"),
             "luogo": previous.get("luogo", ""), "label": sources[0].label,
         }
+        if previous.get("state") == "confirming":
+            # Correzione di un evento già proposto. Il modello ricopia anche la vecchia ora finale: se non è cambiata vale la
+            # durata, così «fallo alle 11» sposta l'evento senza allungarlo.
+            old = previous["event"]
+            if _event_time(args.get("ora_fine")) in (None, old.end.time()):
+                item["ora_fine"], item["durata_minuti"] = None, (old.end - old.start) // timedelta(minutes=1)
+                args = {**args, "ora_fine": ""}
         if title := str(args.get("titolo") or "").strip():
             item["titolo"] = title[:160]
         if event_date := _event_date(args.get("data"), self.service.now().date()):
@@ -741,16 +779,25 @@ class AgendaAgent:
                     item["question"] = "Quell'orario è già passato. A che ora futura devo fissarlo?"
             else:
                 event = Event(item["titolo"], start, end, location=item["luogo"], source=item["label"])
-                place = f", luogo {event.location}" if event.location else ""
-                self._pending_event = None
-                try:
-                    saved = await self.service.create_event(event)
-                    return self._literal(f"Ho aggiunto «{event.title}» il {event.start:%d/%m/%Y} dalle {event.start:%H:%M} alle {event.end:%H:%M}{place} al calendario {saved}.")
-                except (SourceError, asyncio.TimeoutError) as exc:
-                    return self._literal(f"Non sono riuscito ad aggiungere l'evento: {exc}")
+                item.update(state="confirming", event=event, question=(
+                    f"Aggiungo {self._describe(event)} al calendario {item['label']}? Rispondi sì per confermare oppure no."))
 
         self._pending_event = item
         return self._literal(item["question"])
+
+    @staticmethod
+    def _describe(event) -> str:
+        place = f", luogo {event.location}" if event.location else ""
+        return f"«{event.title}» il {event.start:%d/%m/%Y} dalle {event.start:%H:%M} alle {event.end:%H:%M}{place}"
+
+    async def _create_event(self, event):
+        if event.start < self.service.now() - timedelta(minutes=1):
+            return self._literal("Nel frattempo quell'orario è passato: non ho aggiunto l'evento. Ripeti la richiesta con un orario futuro.")
+        try:
+            saved = await self.service.create_event(event)
+        except (SourceError, asyncio.TimeoutError) as exc:
+            return self._literal(f"Non sono riuscito ad aggiungere l'evento: {exc}")
+        return self._literal(f"Ho aggiunto {self._describe(event)} al calendario {saved}.")
 
     async def decide(self, prompt: str, history: list[dict], pending_event: dict | None = None, pending_email: dict | None = None,
                      web: dict | None = None) -> list[tuple[str, dict]]:

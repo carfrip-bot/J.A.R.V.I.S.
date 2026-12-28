@@ -71,6 +71,25 @@ def default_house():
     return states, areas
 
 
+class _Socket:
+    def __init__(self, sim):
+        self.sim, self.pending = sim, [{"type": "auth_required"}]
+
+    async def __aenter__(self):
+        if self.sim.offline or self.sim.slow:
+            raise SourceError("Connessione non riuscita (ClientConnectorError).")
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def send_json(self, message):
+        self.pending.append(self.sim.ws_answer(message))
+
+    async def receive_json(self):
+        return self.pending.pop(0)
+
+
 class HomeSimulator:
     TOKEN = "token-di-prova"
 
@@ -87,6 +106,9 @@ class HomeSimulator:
         self.unresponsive: set[str] = set()  # il servizio risponde 200 ma il dispositivo non cambia
         self.reject: dict[tuple[str, str], tuple[int, str]] = {}  # (dominio, servizio) -> (stato HTTP, messaggio)
         self.template_ok = True
+        self.registry_ok = True
+        self.categories: dict[str, str] = {}  # entity_id -> «config» | «diagnostic»
+        self.hidden: set[str] = set()
         self.transit_s = 0.0  # secondi che impiegano tapparelle e garage a muoversi
         self._moving: dict[str, tuple[str, float]] = {}
         self._scene_counter = 0
@@ -121,6 +143,26 @@ class HomeSimulator:
         if isinstance(body, str):
             return Response(status, {"Content-Type": "text/plain; charset=utf-8"}, body.encode())
         return self._json(status, body)
+
+    # ------------------------------------------------------------------ WebSocket (solo ciò che serve a JARVIS)
+    def websocket(self, url):
+        return _Socket(self)
+
+    def ws_answer(self, message: dict) -> dict:
+        if message.get("type") == "auth":
+            return {"type": "auth_ok"} if message.get("access_token") == self.token else {"type": "auth_invalid"}
+        if message.get("type") != "config/entity_registry/list_for_display" or not self.registry_ok:
+            return {"id": message.get("id"), "type": "result", "success": False}
+        categories = {"config": 0, "diagnostic": 1}
+        rows = []
+        for entity_id in self.entities:
+            row = {"ei": entity_id}
+            if entity_id in self.categories:
+                row["ec"] = categories[self.categories[entity_id]]
+            if entity_id in self.hidden:
+                row["hb"] = True
+            rows.append(row)
+        return {"id": message.get("id"), "type": "result", "success": True, "result": {"entities": rows}}
 
     @staticmethod
     def _json(status, body):

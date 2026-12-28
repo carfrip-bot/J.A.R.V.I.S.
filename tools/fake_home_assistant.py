@@ -42,7 +42,16 @@ def make_app(sim: HomeSimulator) -> web.Application:
             return web.Response(status=status, text=payload, content_type="text/plain")
         return web.json_response(payload, status=status)
 
+    async def socket(request: web.Request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "auth_required"})
+        async for message in ws:
+            await ws.send_json(sim.ws_answer(message.json()))
+        return ws
+
     app = web.Application()
+    app.router.add_get("/api/websocket", socket)
     app.router.add_route("*", "/{tail:.*}", handler)
     return app
 

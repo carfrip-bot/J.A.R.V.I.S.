@@ -1,5 +1,7 @@
 """Parser iCalendar, riconoscimento delle frasi e testo parlato. Esegui con: python -m unittest discover -s tests"""
 
+import os
+import time
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -7,6 +9,7 @@ from zoneinfo import ZoneInfo
 from jarvis.agenda.briefing import render_calendar, render_mail, spoken_time
 from jarvis.agenda.ical import parse_events
 from jarvis.agenda.intent import Intent, detect
+from jarvis.agenda.service import AgendaService
 from jarvis.agenda import intent
 import tempfile
 from pathlib import Path
@@ -100,6 +103,32 @@ class ICalTests(unittest.TestCase):
     def test_event_in_progress_at_window_start_is_included(self):
         text = ics("UID:n\r\nSUMMARY:Notte\r\nDTSTART;TZID=Europe/Rome:20261208T220000\r\nDTEND;TZID=Europe/Rome:20261209T020000")
         self.assertEqual(len(self.parse(text)), 1)
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "il fuso del processo si cambia solo su Linux e macOS")
+class SystemTimezoneTests(unittest.TestCase):
+    """Impostazione «timezone» vuota: vale il fuso del computer, con l'ora legale della data richiesta."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"TZ": "Europe/Rome"})
+        patcher.start()
+        self.addCleanup(time.tzset)  # eseguito dopo il ripristino di TZ
+        self.addCleanup(patcher.stop)
+        time.tzset()
+        self.tz = AgendaService(None, {"timezone": ""}).tz()
+
+    def test_offset_follows_the_requested_date(self):
+        for day, hours in ((date(2027, 1, 10), 1), (date(2027, 4, 10), 2), (date(1960, 7, 1), 1)):
+            expected = datetime(day.year, day.month, day.day, 10, tzinfo=ZoneInfo("Europe/Rome")).utcoffset()
+            self.assertEqual(datetime(day.year, day.month, day.day, 10, tzinfo=self.tz).utcoffset(), expected, day)
+            if day.year > 2000:
+                self.assertEqual(expected, timedelta(hours=hours))
+
+    def test_summer_event_read_from_utc_keeps_its_local_hour(self):
+        ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Consiglio\nDTSTART:20270410T080000Z\nDTEND:20270410T090000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+        start = datetime(2027, 4, 10, tzinfo=self.tz)
+        event, = parse_events(ics, start, start + timedelta(days=1), self.tz)
+        self.assertEqual((event.start.hour, event.end.hour), (10, 11))
 
 
 class IntentTests(unittest.TestCase):

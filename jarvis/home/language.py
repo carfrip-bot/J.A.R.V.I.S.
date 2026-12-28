@@ -313,4 +313,32 @@ def content_tokens(text: str) -> list[str]:
     return [stem(w) for w in norm(text).split() if w not in STOP and w != "," and not _VERB_WORD.fullmatch(w) and not _NOISE.fullmatch(w)]
 
 
+# Richieste per posta, agenda, messaggi o promemoria: le parole di casa che contengono sono il loro contenuto, non un ordine.
+_ELSEWHERE = re.compile(
+    r"\b(?:e ?mail|mail|pec|gmail|posta|messaggi\w*|whatsapp|sms|agenda|calendario|appuntament\w*|event[oi]|promemoria|riunion[ei]|impegn[oi]|"
+    r"scriv(?:i|ere|imi|igli|ile|ilo|ila|a|o)|scritt[oa]|rispond(?:i|ere|igli|ile)|rispost[oa]|"
+    r"invi(?:a|are|ami|agli|ale|alo|ala)|manda(?:re|mi|gli|le|lo|la)?|inoltr(?:a|are|ami|ala|alo)|"
+    r"ricord\w*|segna(?:mi|lo|la|re|rmi)?|annot(?:a|ami|alo|are)|appunt(?:a|ami|alo|are)|"
+    r"digli|dille|diglielo|dire a|di a|chied(?:i|ere|igli|ile)|avvisa(?:lo|la|re|mi)?|avvert(?:i|ire|ilo|ila))\b"
+)
+# Una parola di dispositivo subito prima: «la luce della posta» è il nome di una luce, non la posta.
+_PART_OF_A_NAME = re.compile(r"(\w+)(?:\s+(?:del|della|dello|dell|di|per la|per il|in|nel|nella|sulla|la|il|l))?\s*$")
+
+
+def addressed_elsewhere(text: str) -> bool:
+    """La frase chiede di scrivere, segnare o ricordare qualcosa? Conta solo se lo chiede prima di nominare un'azione sulla casa:
+    in «scrivi a Marco di spegnere le luci» lo spegnimento è il messaggio."""
+    cleaned = norm(text)
+    marker = _ELSEWHERE.search(cleaned)
+    if marker is None:
+        return False
+    before = cleaned[:marker.start()]
+    if any(regex.search(before) for verb, regex in _VERB_RES if verb not in ("set", "scene")):
+        return False
+    if re.search(rf"\b{_STATE_WORD}\b", before):
+        return False
+    owner = _PART_OF_A_NAME.search(before)
+    return not (owner and KIND_OF.get(stem(owner.group(1)), ("", False))[1])
+
+
 TIMED = _TIMED  # riferimenti al futuro e condizioni: un ordine così non si esegue adesso

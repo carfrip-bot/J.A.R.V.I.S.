@@ -412,5 +412,89 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*state.tasks)
 
 
+class EventConfirmationTests(unittest.IsolatedAsyncioTestCase):
+    """Nel calendario si scrive solo dopo un «sì» alla domanda appena letta."""
+
+    def make(self, *replies):
+        settings, _ = temp_settings(self)
+        chat = FakeChat(*replies)
+        agent = AgendaAgent(FakeService(settings), settings, chat=chat)
+        self.created, self.history = [], []
+
+        async def create_event(event):
+            self.created.append((event.title, event.start.hour, event.end.hour))
+            return "Lavoro"
+
+        source = type("Source", (), {"label": "Lavoro"})()
+        agent.service.writable_calendars, agent.service.create_event = (lambda: [source]), create_event
+        self.agent = agent
+        return chat
+
+    async def say(self, text):
+        stream = await self.agent.reply(text, list(self.history))
+        if stream is None:
+            return None
+        reply = (await drain(stream)).strip()
+        self.history += [{"role": "user", "content": "x", "private": text}, {"role": "assistant", "content": "n", "private": reply}]
+        return reply
+
+    PROPOSAL = call("proponi_evento", titolo="Giunta", data="2026-12-18", ora_inizio="10:00", durata_minuti=60)
+    PHRASE = "segna la giunta venerdì alle 10 per un'ora"
+
+    async def test_nothing_is_written_until_yes(self):
+        self.make([self.PROPOSAL])
+        self.assertIn("Aggiungo «Giunta» il 18/12/2026 dalle 10:00 alle 11:00 al calendario Lavoro?", await self.say(self.PHRASE))
+        self.assertEqual(self.created, [])
+        self.assertIn("Ho aggiunto «Giunta»", await self.say("sì, aggiungilo"))
+        self.assertEqual(self.created, [("Giunta", 10, 11)])
+        self.assertFalse(self.agent.has_pending())
+
+    async def test_no_writes_nothing(self):
+        self.make([self.PROPOSAL])
+        await self.say(self.PHRASE)
+        self.assertIn("non ho aggiunto", await self.say("no"))
+        self.assertEqual((self.created, self.agent.has_pending()), ([], False))
+
+    async def test_a_correction_moves_the_event_and_keeps_its_length(self):
+        moved = call("proponi_evento", titolo="Giunta", data="2026-12-18", ora_inizio="11:00", ora_fine="11:00")
+        self.make([self.PROPOSAL], [moved])
+        await self.say(self.PHRASE)
+        self.assertIn("dalle 11:00 alle 12:00", await self.say("fallo alle 11"))
+        await self.say("sì")
+        self.assertEqual(self.created, [("Giunta", 11, 12)])
+
+    async def test_a_new_length_or_end_is_respected(self):
+        longer = call("proponi_evento", ora_inizio="10:00", ora_fine="11:00", durata_minuti=120)
+        later = call("proponi_evento", ora_inizio="10:00", ora_fine="13:00")
+        self.make([self.PROPOSAL], [longer], [later])
+        await self.say(self.PHRASE)
+        self.assertIn("dalle 10:00 alle 12:00", await self.say("fallo durare due ore"))
+        self.assertIn("dalle 10:00 alle 13:00", await self.say("finisce alle 13"))
+
+    async def test_a_yes_after_other_talk_asks_again(self):
+        self.make([self.PROPOSAL])
+        question = await self.say(self.PHRASE)
+        self.history += [{"role": "user", "content": "come va?"}, {"role": "assistant", "content": "Bene."}]
+        self.assertEqual(await self.say("sì"), question)
+        self.assertEqual(self.created, [])
+        await self.say("sì")
+        self.assertEqual(len(self.created), 1)
+
+    async def test_looking_at_the_calendar_keeps_the_event_waiting(self):
+        self.make([self.PROPOSAL])
+        question = await self.say(self.PHRASE)
+        await self.say("che impegni ho venerdì")
+        self.assertEqual(await self.say("sì"), question)
+        await self.say("sì")
+        self.assertEqual(len(self.created), 1)
+
+    async def test_a_yes_in_other_words_or_with_the_model_down_is_never_lost_to_the_chat(self):
+        self.make([self.PROPOSAL], [say("NO")], LLMError("spento"))
+        question = await self.say(self.PHRASE)
+        self.assertEqual(await self.say("sì dai mettilo pure"), question)
+        self.assertEqual(await self.say("ok allora vai"), question)
+        await self.say("sì")
+        self.assertEqual(len(self.created), 1)
+
 if __name__ == "__main__":
     unittest.main()

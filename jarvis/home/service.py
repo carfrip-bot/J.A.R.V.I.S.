@@ -6,7 +6,7 @@ import time
 
 from ..agenda.http import Http
 from .client import HomeClient, entities_from_states
-from .language import KIND_OF, STOP, TIMED, Surface, content_tokens, norm, parse, stem
+from .language import KIND_OF, STOP, TIMED, Surface, addressed_elsewhere, content_tokens, norm, parse, stem
 from .models import CONTROL_DOMAINS, Action, Entity, HomeError, classify
 from .resolver import Ask, Catalog, Plan, Refuse, check, parse_excluded, resolve
 from .resolver import plan as make_plan
@@ -22,6 +22,10 @@ _YES = re.compile(r"(?:si|certo|certamente|assolutamente|confermo|conferma|confe
 _NO = re.compile(r"(?:no|annulla|annullalo|lascia stare|lascia perdere|aspetta|fermo|stop|non farlo|non adesso|niente|lascia)(?: grazie| pure| stare)?")
 _ALL = re.compile(r"(?:tutt\w+|entrambe|entrambi)(?: e due| quant\w*)?(?: grazie)?")
 _ORDINALS = {"prima": 0, "primo": 0, "seconda": 1, "secondo": 1, "terza": 2, "terzo": 2, "quarta": 3, "quarto": 3, "ultima": -1, "ultimo": -1}
+_ORDINAL_STEMS = {stem(word) for word in _ORDINALS}
+# Parole con cui si accompagna una scelta («intendo la seconda», «no, l'ultima»).
+_CHOOSING = {stem(word) for word in "direi dico intendo intendevo scelgo prendi preferisco certo sicuramente ovviamente no".split()}
+_ASKING = re.compile(r"\b(?:qual\w*|quant\w*|cosa|come|perche|chi|dove)\b")  # «qual è la prima?» domanda, non sceglie
 _FOLLOWUP = re.compile(r"^(?:e|anche|pure|poi|ora|adesso)\b")
 STATUS_LIMIT = 12
 
@@ -40,10 +44,12 @@ class HomeService:
         self.settings, self.http, self.clock, self.sleep = settings, http or Http(), clock, sleep
         self._client_key, self._client = None, None
         self._areas: dict[str, str] = {}
+        self._auxiliary: set[str] = set()  # impostazioni, diagnostica ed entità nascoste: non sono dispositivi di chi parla
+        self._auxiliary_known = False
         self._unit, self._meta_at = "°C", float("-inf")
         self._cache: Catalog | None = None  # ultimo catalogo letto: serve a scartare senza rete le frasi che non nominano nulla di casa
-        self._confirm = None  # {"plan", "question", "since"}
-        self._choice = None  # {"ask", "since"}
+        self._confirm = None  # {"plan", "question", "since", "said"}
+        self._choice = None  # {"ask", "question", "since", "said"}
         self._last = None  # {"surface", "at"}
         self._lock = asyncio.Lock()
 
@@ -57,21 +63,27 @@ class HomeService:
         if self._client is None or key != self._client_key:
             self._client, self._client_key = HomeClient(self.http, *key), key
             self._meta_at = float("-inf")
+            self._auxiliary, self._auxiliary_known = set(), False
         return self._client
 
     async def _catalog(self, force_meta: bool = False) -> Catalog:
-        """Stati sempre freschi (una richiesta); stanze e unità di misura cambiano di rado e si rileggono ogni cinque minuti."""
+        """Stati sempre freschi (una richiesta); stanze, registro e unità cambiano di rado e si rileggono ogni cinque minuti."""
         client = self.client()
         async with self._lock:
             if force_meta or self.clock() - self._meta_at > AREAS_TTL_S:
                 self._areas = await client.areas()
+                auxiliary = await client.auxiliary()
+                self._auxiliary_known = auxiliary is not None
+                if auxiliary is not None:
+                    self._auxiliary = auxiliary
                 try:
                     self._unit = str((await client.config()).get("unit_system", {}).get("temperature") or "°C")
                 except HomeError:
                     pass
                 self._meta_at = self.clock()
             states = await client.states()
-        self._cache = Catalog(entities_from_states(states, self._areas), self._unit, self.clock(), parse_excluded(self.settings["home_exclude"]))
+        entities = [e for e in entities_from_states(states, self._areas) if e.entity_id not in self._auxiliary]
+        self._cache = Catalog(entities, self._unit, self.clock(), parse_excluded(self.settings["home_exclude"]))
         return self._cache
 
     async def close(self):
@@ -103,7 +115,9 @@ class HomeService:
             return f"Collegato a Home Assistant {version}, ma non trovo dispositivi che JARVIS possa comandare (luci, tapparelle, termostati…)."
         text = f"Collegato a Home Assistant {version}: posso comandare " + ", ".join(parts) + f" in {len(catalog.areas)} stanze."
         if not self._areas:
-            text += " Non riesco a leggere le stanze: i comandi funzionano solo con il nome del dispositivo."
+            text += " Non riesco a leggere le stanze (serve il token di un utente amministratore): i comandi funzionano solo con il nome del dispositivo."
+        if not self._auxiliary_known:
+            text += " Non riesco a distinguere le impostazioni dei dispositivi (blocco bambini, LED…): se ne hai, aggiungile a «Dispositivi da non toccare»."
         return text
 
     # ------------------------------------------------------------------ scadenze e contesto
@@ -123,22 +137,35 @@ class HomeService:
         shown = str(history[-1].get("private") or history[-1].get("content") or "")
         return shown.strip() == text.strip()
 
+    def _emit(self, lines: list):
+        """Ricorda la risposta intera che contiene una domanda: un «sì» vale solo se segue proprio quella."""
+        for pending in (self._confirm, self._choice):
+            if pending and pending["question"] in lines:
+                pending["said"] = "\n".join(lines).strip()
+        return _stream(lines)
+
     # ------------------------------------------------------------------ ingresso
-    async def reply(self, prompt: str, history: list, notify=None):
-        """Flusso di testo per la risposta, o None se la frase non riguarda la casa."""
+    async def reply(self, prompt: str, history: list, notify=None, waiting: bool = False):
+        """Flusso di testo per la risposta, o None se la frase non riguarda la casa.
+
+        `waiting`: posta o agenda hanno una bozza o un evento in sospeso, e un «sì» potrebbe essere per loro.
+        """
         if not self.enabled():
             return None
         self._expire()
         text = norm(prompt)
         if self._confirm is not None:
-            handled = await self._handle_confirm(text, history)
+            handled = await self._handle_confirm(text, history, waiting)
             if handled is not None:
-                return _stream(handled)
+                return self._emit(handled)
+        if addressed_elsewhere(prompt):
+            self._choice = None
+            return None
         surfaces = parse(prompt)
         if self._choice is not None and surfaces is None:  # una frase con un verbo è un comando nuovo, non una risposta
-            handled = await self._handle_choice(text)
+            handled = await self._handle_choice(text, history)
             if handled is not None:
-                return _stream(handled)
+                return self._emit(handled)
         elif self._choice is not None:
             self._choice = None
         if surfaces is None:
@@ -146,7 +173,7 @@ class HomeService:
             if surfaces is None:
                 return None
         lines = await self._run_surfaces(surfaces)
-        return _stream(lines) if lines else None
+        return self._emit(lines) if lines else None
 
     def _followup(self, text: str):
         """«E in camera?» subito dopo un comando o una domanda: stesso verbo e stesso tipo, altra stanza o altro nome."""
@@ -167,14 +194,19 @@ class HomeService:
         return [surface]
 
     # ------------------------------------------------------------------ conferme e scelte
-    async def _handle_confirm(self, text: str, history: list):
+    async def _handle_confirm(self, text: str, history: list, waiting: bool):
         pending = self._confirm
-        if _NO.fullmatch(text):
+        refused = _NO.fullmatch(text)
+        if not refused and not _YES.fullmatch(text):
+            return None  # un altro discorso: la conferma scade da sola
+        follows = self._last_reply_is(history, pending.get("said", pending["question"]))
+        if waiting and not follows:
+            self._confirm = None  # il «sì» risponde a una mail o a un evento in sospeso: la conferma della casa decade
+            return None
+        if refused:
             self._confirm = None
             return ["Va bene, non faccio nulla."]
-        if not _YES.fullmatch(text):
-            return None  # un altro discorso: la conferma scade da sola
-        if not self._last_reply_is(history, pending["question"]):
+        if not follows:
             return [pending["question"]]  # il «sì» non segue la domanda: si rilegge e si chiede di nuovo
         self._confirm = None
         try:
@@ -187,8 +219,11 @@ class HomeService:
             return ["Quel dispositivo non risulta più in casa."]
         return await self._run_plan(Plan(plan.actions, fresh, plan.surface, plan.notes), catalog)
 
-    async def _handle_choice(self, text: str):
+    async def _handle_choice(self, text: str, history: list):
         pending = self._choice
+        if not self._last_reply_is(history, pending.get("said", pending["question"])):
+            self._choice = None  # nel frattempo si è parlato d'altro: la frase non risponde alla domanda
+            return None
         ask: Ask = pending["ask"]
         if _NO.fullmatch(text) or re.search(r"\bnon\b", text) or TIMED.search(text):
             self._choice = None  # «non il lampadario», «quando torno»: una risposta che nega o rimanda non sceglie nulla
@@ -199,6 +234,11 @@ class HomeService:
             chosen = list(options)
         else:
             ordinal = next((index for word, index in _ORDINALS.items() if re.search(rf"\b{word}\b", text)), None)
+            if ordinal is not None:
+                # «la seconda» sceglie; «leggi la prima mail» parla d'altro
+                named = {stem(w) for e in options for w in norm(f"{e.name} {e.area}").split()}
+                if _ASKING.search(text) or set(content_tokens(text)) - _ORDINAL_STEMS - _CHOOSING - named - set(KIND_OF):
+                    ordinal = None
             if ordinal is not None and -len(options) <= ordinal < len(options):
                 chosen = [options[ordinal]]
             else:
@@ -214,8 +254,9 @@ class HomeService:
                         winners = [e for score, e in scored if score == top]
                         chosen = winners if len(winners) == 1 else None
                         if chosen is None:
-                            self._choice = {"ask": Ask(f"Ancora più di uno: {', '.join(e.name for e in winners)}. Quale?", winners, ask.surface), "since": self.clock()}
-                            return [self._choice["ask"].question]
+                            again = Ask(f"Ancora più di uno: {', '.join(e.name for e in winners)}. Quale?", winners, ask.surface)
+                            self._choice = {"ask": again, "question": again.question, "since": self.clock()}
+                            return [again.question]
         if chosen is None:
             self._choice = None
             return None  # non risponde alla domanda: si tratta come una frase nuova
@@ -270,6 +311,8 @@ class HomeService:
     def _names_something(self, surface: Surface) -> bool:
         """La frase nomina qualcosa che esiste in questa casa? (altrimenti non serve nemmeno chiedere a Home Assistant)."""
         from .resolver import KIND_CLASSES
+        if surface.everything and not surface.groups:
+            return True  # «spegni tutto» non nomina nulla, ma è un comando per la casa
         tokens = {item[1] for group in surface.groups for item in group if item[0] == "name"}
         if tokens and self._cache.has_name(tokens):
             return True
@@ -285,7 +328,7 @@ class HomeService:
         if isinstance(outcome, Refuse):
             return [outcome.message]
         if isinstance(outcome, Ask):
-            self._choice = {"ask": outcome, "since": self.clock()}
+            self._choice = {"ask": outcome, "question": outcome.question, "since": self.clock()}
             self._confirm = None
             return [outcome.question]
         if surface.verb == "status":

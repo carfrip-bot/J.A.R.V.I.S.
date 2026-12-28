@@ -174,8 +174,9 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
             # Agenda e posta hanno un percorso a parte: modello locale o cloud secondo la scelta dell'utente.
             previous = state.history[:-1]
             # La casa viene per prima: un comando («accendi la luce») o una conferma («sì») non devono finire altrove.
-            if state.home.enabled():
-                home = await state.home.reply(prompt, previous, notify)
+            # Fa eccezione il testo appena chiesto per una mail o un evento: può contenere qualsiasi parola e non è un ordine.
+            if state.home.enabled() and not state.agent.awaits_text(previous):
+                home = await state.home.reply(prompt, previous, notify, waiting=state.agent.has_pending())
             agenda = None
             # Una bozza in corso ha la precedenza sul notiziario («buone notizie» può essere il testo della mail).
             web_first = state.web.explicit(prompt) or (state.web.headlines(prompt) and not state.agent.has_pending())

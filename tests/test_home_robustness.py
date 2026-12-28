@@ -177,5 +177,49 @@ class RandomSentenceTests(Harness):
                         self.assertIn("Dimmi «sì» per confermare", str(history[-3]["private"]), f"{turn!r}: la domanda non era l'ultima")
 
 
+class LoadedCatalogTests(Harness):
+    """Nel programma avviato l'elenco dei dispositivi è già caricato: le risposte devono essere le stesse che a elenco vuoto."""
+
+    async def test_a_loaded_catalog_changes_nothing(self):
+        extra = ["spegni tutto", "chiudi tutto", "apri tutto", "spegni tutte le luci", "quali luci sono accese", "ho lasciato qualcosa di acceso"]
+        different = []
+        for phrase in [p for p, _ in POSITIVE] + NEGATIVE + extra:
+            results = []
+            for loaded in (False, True):
+                sim, service = self.make()
+                if loaded:
+                    await service.warmup()
+                results.append((await self.text_of(await service.reply(phrase, [])), sim.calls))
+            if results[0] != results[1]:
+                different.append((phrase, results))
+        self.assertEqual(different, [])
+
+
+class OneDeviceWithTheGenericWordTests(Harness):
+    """Una sola luce ha «luce» nel nome: «le luci» sono comunque tutte, e «la luce» non è per forza quella."""
+
+    async def ask(self, phrase):
+        from jarvis.home.simulator import _state
+
+        sim, service = self.make()
+        sim.entities = {s["entity_id"]: s for s in (
+            _state("light.cucina", "on", friendly_name="Luce cucina"), _state("light.lampadario", "on", friendly_name="Lampadario"),
+            _state("light.divano", "on", friendly_name="Lampada divano"))}
+        sim.areas = {}
+        await service.warmup()
+        return await self.text_of(await service.reply(phrase, [])), sim
+
+    async def test_plurals_and_everything_reach_every_light(self):
+        for phrase in ("spegni tutto", "spegni tutte le luci", "spegni le luci"):
+            _, sim = await self.ask(phrase)
+            self.assertEqual({e["state"] for e in sim.entities.values()}, {"off"}, phrase)
+        text, _ = await self.ask("quali luci sono accese")
+        self.assertIn("Lampadario", text)
+
+    async def test_a_single_light_is_asked_for_not_guessed(self):
+        text, sim = await self.ask("accendi la luce")
+        self.assertTrue(text.startswith("Quale intendi"), text)
+        self.assertEqual(sim.calls, [])
+
 if __name__ == "__main__":
     unittest.main()
