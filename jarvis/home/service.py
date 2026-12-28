@@ -255,6 +255,12 @@ class HomeService:
             except (KeyError, TypeError, ValueError):
                 value = None
             kinds = frozenset(classify(e) for e in targets)
+            if verb == "status" and len(targets) > 1 and assistant.FILTERS.get(str(args.get("filtro")), "any") != "any":
+                # «che cosa è acceso?»: il modello può dimenticarne qualcuno, quindi si controllano tutti quelli dello stesso
+                # tipo (della stessa stanza, se ne ha indicata una sola).
+                rooms = {e.area for e in targets}
+                targets = [e for e in catalog.entities if classify(e) in kinds and not catalog.is_excluded(e)
+                           and (len(rooms) > 1 or e.area in rooms)]
             surface = Surface(
                 verb=verb, kinds=kinds, plural=len(targets) > 1, value=value,
                 unit="" if value is None else "degrees" if kinds == {"climate"} else "percent",

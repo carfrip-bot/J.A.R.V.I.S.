@@ -218,6 +218,14 @@ class HomeChosenByTheModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sim.calls, [])
         self.assertEqual(len(self.cloud_seen), 1)  # non riguarda la casa: risponde la chat
 
+    async def test_what_is_on_is_checked_on_every_device_of_that_kind(self):
+        self.make({"che luci sono accese?": lambda code: [
+            ("stato_casa", {"dispositivi": [code("Luce cucina"), code("Lampadario Soggiorno")], "filtro": "acceso"})]})
+        await self.say("che luci sono accese?")
+        for name in ("Lampada divano", "Lampada comodino"):  # accese, ma il modello non le aveva indicate
+            self.assertIn(name, self.last)
+        self.assertEqual(self.sim.calls, [])
+
     async def test_without_the_model_the_words_still_work(self):
         self.make({})
 
