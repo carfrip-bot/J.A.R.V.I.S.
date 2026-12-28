@@ -4,7 +4,7 @@ Regole di sicurezza, tutte qui e tutte verificabili nei test:
   - ogni parola della frase deve essere spiegata dal nome, dalla stanza o dal tipo del dispositivo: se no, non si indovina;
   - se più dispositivi corrispondono, si chiede quale (mai si sceglie a caso);
   - «tutto» vale solo per le luci; cancelli, garage e serrature si comandano uno alla volta e con conferma;
-  - allarmi, script, automazioni e telecamere non si comandano.
+  - allarmi, script, automazioni e telecamere non si comandano (fanno eccezione le routine autorizzate, in service.py).
 """
 
 import re

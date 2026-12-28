@@ -28,6 +28,13 @@ _CHOOSING = {stem(word) for word in "direi dico intendo intendevo scelgo prendi 
 _ASKING = re.compile(r"\b(?:qual\w*|quant\w*|cosa|come|perche|chi|dove)\b")  # «qual è la prima?» domanda, non sceglie
 _FOLLOWUP = re.compile(r"^(?:e|anche|pure|poi|ora|adesso)\b")
 STATUS_LIMIT = 12
+# Le routine si chiedono per nome («accendi la televisione», «avvia la routine cinema»): articoli e cortesie non contano.
+_ROUTINE_FILLER = set("il lo la i gli le l un uno una jarvis ok per favore piacere grazie adesso ora subito ,".split())
+_ROUTINE_START = re.compile(r"^(?:(?:avvia|esegui|attiva|lancia|fai partire) )?(?:routine )?")
+
+
+def _routine_key(text: str) -> str:
+    return " ".join(word for word in norm(text).split() if word not in _ROUTINE_FILLER)
 
 
 async def _stream(lines):
@@ -111,11 +118,17 @@ class HomeService:
         names = {"light": "luci", "cover": "tapparelle e tende", "gate": "cancelli e garage", "climate": "climatizzatori", "lock": "serrature",
                  "fan": "ventilatori", "switch": "prese e interruttori", "scene": "scene", "media": "TV e lettori"}
         parts = [f"{counts[k]} {names[k]}" for k in names if counts.get(k)]
+        missing = [name for name in self._routines() if not self._find_routines(catalog, name)]
+        ready = len(self._routines()) - len(missing)
+        if ready:
+            parts.append(f"{ready} routine")
         if not parts:
             return f"Collegato a Home Assistant {version}, ma non trovo dispositivi che JARVIS possa comandare (luci, tapparelle, termostati…)."
         text = f"Collegato a Home Assistant {version}: posso comandare " + ", ".join(parts) + f" in {len(catalog.areas)} stanze."
         if not self._areas:
             text += " Non riesco a leggere le stanze (serve il token di un utente amministratore): i comandi funzionano solo con il nome del dispositivo."
+        if missing:
+            text += " Non trovo fra gli script queste routine: " + ", ".join(f"«{name}»" for name in missing) + "."
         if not self._auxiliary_known:
             text += " Non riesco a distinguere le impostazioni dei dispositivi (blocco bambini, LED…): se ne hai, aggiungile a «Dispositivi da non toccare»."
         return text
@@ -158,6 +171,10 @@ class HomeService:
             handled = await self._handle_confirm(text, history, waiting)
             if handled is not None:
                 return self._emit(handled)
+        routine = self._routine_asked(prompt)
+        if routine:  # il nome di una routine autorizzata, detto per intero, vale più del dispositivo con parole simili
+            self._confirm = self._choice = self._last = None
+            return self._emit(await self._run_routine(routine))
         if addressed_elsewhere(prompt):
             self._choice = None
             return None
@@ -174,6 +191,34 @@ class HomeService:
                 return None
         lines = await self._run_surfaces(surfaces)
         return self._emit(lines) if lines else None
+
+    # ------------------------------------------------------------------ routine
+    def _routines(self) -> list[str]:
+        """Gli script di Home Assistant che l'utente ha autorizzato: gli unici che JARVIS può avviare."""
+        return [_clean(name) for name in re.split(r"[,;\n]", self.settings["home_routines"]) if name.strip()]
+
+    def _routine_asked(self, prompt: str) -> str | None:
+        said = _routine_key(prompt)
+        wanted = {said, _ROUTINE_START.sub("", said)} - {""}
+        return next((name for name in self._routines() if _routine_key(name) in wanted), None)
+
+    @staticmethod
+    def _find_routines(catalog: Catalog, name: str) -> list:
+        return [e for e in catalog.entities if e.domain == "script" and _routine_key(e.name) == _routine_key(name)]
+
+    async def _run_routine(self, name: str) -> list[str]:
+        try:
+            found = self._find_routines(await self._catalog(), name)
+            if not found:
+                return [f"Non trovo la routine «{name}» fra gli script di Home Assistant: il nome deve essere identico."]
+            if len(found) > 1:
+                return [f"In Home Assistant ci sono più script chiamati «{name}»: dai loro nomi diversi."]
+            if not found[0].available:
+                return [f"La routine «{name}» risulta non disponibile: controlla lo script in Home Assistant."]
+            await self.client().call("script", "turn_on", {"entity_id": found[0].entity_id})
+        except HomeError as exc:
+            return [str(exc)]
+        return [f"Ho avviato la routine «{_clean(found[0].name)}»."]  # «avviata», non «fatto»: i passi li esegue Home Assistant
 
     def _followup(self, text: str):
         """«E in camera?» subito dopo un comando o una domanda: stesso verbo e stesso tipo, altra stanza o altro nome."""

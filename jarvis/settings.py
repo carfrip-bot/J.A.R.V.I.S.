@@ -32,6 +32,7 @@ DEFAULTS = {
     "home_url": "",  # es. http://homeassistant.local:8123
     "home_sensitive": "confirm",  # cancelli, garage e serrature: «confirm» chiede conferma a voce, «block» li disattiva
     "home_exclude": "",  # dispositivi che JARVIS non deve toccare: nomi o entity_id separati da virgola
+    "home_routines": "",  # nomi degli script di Home Assistant che si possono avviare a voce, separati da virgola
     "groq_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
@@ -148,7 +149,7 @@ class Settings:
                 value = min(1.5, max(0.8, value))
             if name == "wake_phrases":
                 value = value[:200]
-            if name in ("mail_vip", "home_exclude"):
+            if name in ("mail_vip", "home_exclude", "home_routines"):
                 value = value[:500]
             if name == "home_url":
                 value = value[:200]

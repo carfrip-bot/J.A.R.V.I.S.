@@ -372,7 +372,7 @@
       <div class="wide accounts">
         <h3>DOMOTICA · HOME ASSISTANT</h3>
         <label class="check"><input type="checkbox" name="home_enabled">
-          <span>Comanda la casa a voce («accendi la luce del soggiorno», «chiudi le tapparelle», «quanti gradi ci sono in camera»). JARVIS controlla che il comando sia riuscito prima di dire «fatto». Allarmi, script e automazioni non si comandano.</span>
+          <span>Comanda la casa a voce («accendi la luce del soggiorno», «chiudi le tapparelle», «quanti gradi ci sono in camera»). JARVIS controlla che il comando sia riuscito prima di dire «fatto». Allarmi e automazioni non si comandano; gli script solo se li elenchi fra le routine.</span>
         </label>
         <label>Indirizzo di Home Assistant
           <input name="home_url" maxlength="200" autocomplete="off" placeholder="http://homeassistant.local:8123">
@@ -388,6 +388,9 @@
         </label>
         <label>Dispositivi da non toccare (nomi o entity_id, separati da virgola)
           <input name="home_exclude" maxlength="500" autocomplete="off" placeholder="es. caldaia, switch.congelatore">
+        </label>
+        <label>Routine che si possono avviare (nomi degli script di Home Assistant, separati da virgola)
+          <input name="home_routines" maxlength="500" autocomplete="off" placeholder="es. accendi la televisione, buonanotte">
         </label>
         <p class="tiny" id="home-status"></p>
         <button type="button" id="home-test">Salva e prova la connessione</button>

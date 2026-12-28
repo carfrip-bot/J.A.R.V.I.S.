@@ -6,7 +6,7 @@ from pathlib import Path
 
 from jarvis.home.models import HomeError
 from jarvis.home.service import CONFIRM_TTL_S, CONTEXT_TTL_S, HomeService
-from jarvis.home.simulator import HomeSimulator
+from jarvis.home.simulator import HomeSimulator, _state
 from jarvis.settings import Settings
 
 
@@ -519,6 +519,45 @@ class ChoiceWordingTests(HomeCase):
             talk = self.build()
             await talk.say("spegni la luce del soggiorno")
             self.assertEqual(await talk.say(answer), ["Lampada divano spenta."], answer)
+
+
+class RoutineTests(HomeCase):
+    def build_routines(self, allowed="accendi la televisione"):
+        talk = self.build()
+        for entity_id, name in (("script.tv", "Accendi la televisione"), ("script.notte", "Buonanotte")):
+            self.sim.entities[entity_id] = _state(entity_id, "off", friendly_name=name)
+        self.settings.update({"home_routines": allowed}, save=False)
+        return talk
+
+    def started(self):
+        return [c[2]["entity_id"] for c in self.sim.calls if c[:2] == ("script", "turn_on")]
+
+    async def test_the_name_starts_the_script_and_nothing_else(self):
+        for phrase in ("accendi la televisione", "Jarvis, accendi la tv per favore", "avvia la routine accendi la televisione"):
+            talk = self.build_routines()
+            self.assertEqual(await talk.say(phrase), ["Ho avviato la routine «Accendi la televisione»."], phrase)
+            self.assertEqual(self.started(), ["script.tv"], phrase)
+            self.assertEqual(len(self.sim.calls), 1, phrase)
+
+    async def test_only_the_exact_name_counts(self):
+        talk = self.build_routines("accendi la televisione, buonanotte")
+        for phrase in ("non accendi la televisione", "accendi la televisione domani alle 8", "scrivi a Marco: buonanotte",
+                       "accendi la tv della camera", "com'è la televisione", "buonanotte a tutti"):
+            await talk.say(phrase)
+            self.assertEqual(self.started(), [], phrase)
+
+    async def test_an_unlisted_script_is_never_started(self):
+        talk = self.build_routines()
+        self.assertIsNone(await talk.say("buonanotte"))
+        self.assertEqual(self.started(), [])
+
+    async def test_a_name_that_matches_no_script_is_reported(self):
+        talk = self.build_routines("cinema, buonanotte")
+        self.assertIn("Non trovo la routine «cinema»", (await talk.say("cinema"))[0])
+        report = await self.service.test()
+        self.assertIn("1 routine", report)
+        self.assertIn("«cinema»", report)
+        self.assertEqual(self.started(), [])
 
 
 class AuxiliaryEntityTests(HomeCase):

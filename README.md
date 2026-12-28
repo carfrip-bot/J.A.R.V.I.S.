@@ -242,10 +242,18 @@ del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa
 - Non si comanda ciò che è ambiguo o rimandato: «non spegnere…», «domani alle 7 accendi…», «quando esco spegni…» non fanno nulla
   (la programmazione si fa con le automazioni di Home Assistant).
 
+**Routine** (più comandi con una frase)
+- La sequenza si scrive in Home Assistant come **script** (controlli sullo stato, pause, dispositivi); in Impostazioni → Domotica si
+  elencano i nomi degli script che JARVIS può avviare.
+- Si avviano dicendo il nome per intero («accendi la televisione», oppure «avvia la routine cinema»). Il nome di una routine vale più
+  del dispositivo con parole simili.
+- JARVIS dice «ho avviato la routine»: non controlla l'esito dei singoli passi. Lo script parte senza conferma vocale, quindi non
+  metterci cancelli, garage o serrature.
+
 **Sicurezza**
 - Sbloccare una serratura, muovere un garage o azionare un cancello chiedono una conferma a voce («sì»), valida 60 secondi e solo se
   segue subito la domanda. Uno alla volta. Dalle impostazioni si possono disattivare del tutto.
-- «Spegni tutto» spegne solo le luci. Allarme, script, automazioni e telecamere non si comandano (l'allarme si può solo leggere).
+- «Spegni tutto» spegne solo le luci. Allarme, automazioni e telecamere non si comandano (l'allarme si può solo leggere); gli script solo se autorizzati come routine.
 - Nelle impostazioni si elencano i dispositivi da non toccare mai (nomi o `entity_id`).
 - Il contenuto dei comandi non va ai modelli cloud nei turni successivi, come per agenda e posta, e al modello viene detto di non
   raccontare mai di aver acceso o spento qualcosa.
