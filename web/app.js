@@ -243,10 +243,17 @@ function toggleListening() {
 }
 
 // ---------------------------------------------------------------- wake-word
+const replying = () => app.generating || player.busy;
+
 const wakeMic = new WakeMic({
-  // Mai mentre J.A.R.V.I.S. parla o sta già ascoltando: si sentirebbe da solo.
-  canListen: () => !listener.active && !app.generating && !player.busy && !document.querySelector("dialog[open]"),
-  onSegment: (pcm) => app.socket?.readyState === WebSocket.OPEN && app.socket.send(pcm),
+  // Resta attiva anche mentre J.A.R.V.I.S. risponde, per poterlo interrompere: la sua voce la toglie dal microfono
+  // la cancellazione dell'eco del browser.
+  canListen: () => !listener.active && !document.querySelector("dialog[open]"),
+  onSegment: (pcm) => {
+    if (app.socket?.readyState !== WebSocket.OPEN) return;
+    if (replying()) send({ type: "over" }); // lo spezzone che segue è stato sentito sopra la risposta
+    app.socket.send(pcm);
+  },
   onBlocked: () => caption("Clicchi una volta per attivare la wake-word."),
   onError: (message) => reportError(message),
 });
@@ -345,6 +352,10 @@ const handlers = {
   wake(data) {
     if (!wakeMic.canListen() || app.dictating) return;
     log("wake-word");
+    if (replying()) { // chiamato mentre risponde: smette di leggere e ascolta
+      silence();
+      send({ type: "stop" });
+    }
     // Da qui la conversazione prosegue senza ripetere la frase; un silenzio la chiude.
     app.loop = true;
     $('[data-action="loop"]').setAttribute("aria-pressed", "true");

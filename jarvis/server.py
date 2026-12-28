@@ -106,12 +106,13 @@ class State:
         if self.wake.status == "ready":
             self.wake.load_command()
 
-    async def hear(self, ws, pcm: bytes):
+    async def hear(self, ws, pcm: bytes, over_reply: bool = False):
         if not self.settings["wake_enabled"] or self.wake.status != "ready":
             return
         phrases = parse_phrases(self.settings["wake_phrases"])
         try:
-            found = await self.wake.detect(pcm, phrases)
+            # Sopra una risposta serve la frase intera: il solo nome potrebbe essere un resto della sua stessa voce.
+            found = await self.wake.detect(pcm, phrases, name_alone=not over_reply)
             if found is None:
                 return
             phrase, command = found
@@ -287,6 +288,7 @@ async def websocket(request: web.Request):
     shown = [{"role": m["role"], "content": m.get("private", m["content"])} for m in state.history]
     await send(ws, {"type": "history", "messages": shown})
     dictating = False  # il prossimo spezzone è un comando da trascrivere, non da controllare per la wake-word
+    over_reply = False  # il prossimo spezzone è stato sentito mentre la pagina stava rispondendo
     try:
         async for message in ws:
             if message.type == WSMsgType.BINARY:  # spezzone di parlato
@@ -295,7 +297,8 @@ async def websocket(request: web.Request):
                     state.spawn(state.dictate(ws, message.data))
                 else:
                     state.latest_speech[ws] = message.data
-                    state.spawn(state.hear(ws, message.data))
+                    state.spawn(state.hear(ws, message.data, over_reply))
+                over_reply = False
                 continue
             if message.type != WSMsgType.TEXT:
                 continue
@@ -307,6 +310,8 @@ async def websocket(request: web.Request):
                 continue
             if kind == "dictate":
                 dictating = True
+            elif kind == "over":
+                over_reply = True
             elif kind == "prompt" and text:
                 await state.cancel_turn()
                 state.turn_task = asyncio.create_task(run_turn(state, ws, turn, text, bool(data.get("voice", True))))

@@ -64,7 +64,7 @@ def _command(words: list[str]) -> str:
     return re.sub(r"^(accendi|spegni),", r"\1", " ".join(words), flags=re.IGNORECASE)
 
 
-def match_wake(transcript: str, phrases: list[str], anywhere: bool = True) -> tuple[str, str] | None:
+def match_wake(transcript: str, phrases: list[str], anywhere: bool = True, name_alone: bool = True) -> tuple[str, str] | None:
     """Cerca la chiamata. Ritorna (frase, eventuale comando che segue).
 
     All'inizio basta una somiglianza approssimativa. Con `anywhere` vale anche una frase ben riconosciuta più avanti
@@ -91,7 +91,7 @@ def match_wake(transcript: str, phrases: list[str], anywhere: bool = True) -> tu
             # Una frase di una parola sola, cercata ovunque, scatterebbe di continuo.
             if len(wanted) > 1 and len(window) == len(wanted) and all(_ratio(n, w) >= 0.8 for (_, n), w in zip(window, wanted)):
                 return found(phrase, i + len(wanted))
-    for i, (_, heard) in enumerate(tokens[:4]):
+    for i, (_, heard) in enumerate(tokens[:4] if name_alone else []):
         for phrase in phrases:
             if heard == NAME and _words(phrase)[-1] == NAME:
                 return found(phrase, i + 1)
@@ -173,7 +173,7 @@ class WakeDetector:
     def _valid(pcm: bytes) -> bool:
         return MIN_BYTES <= len(pcm) <= MAX_BYTES and len(pcm) % 2 == 0
 
-    async def detect(self, pcm: bytes, phrases: list[str]) -> tuple[str, str] | None:
+    async def detect(self, pcm: bytes, phrases: list[str], name_alone: bool = True) -> tuple[str, str] | None:
         # In un ambiente rumoroso meglio scartare che accumulare ritardo.
         if not self._valid(pcm) or not phrases or self._pending >= MAX_PENDING:
             return None
@@ -182,9 +182,9 @@ class WakeDetector:
             text = await self._run(pcm, phrases)
         finally:
             self._pending -= 1
-        found = match_wake(text, phrases)
+        found = match_wake(text, phrases, name_alone=name_alone)
         if found and self._command_model and (len(text.split()) > len(found[0].split()) or len(pcm) > LONG_SEGMENT):
-            better = match_wake(await self._run(pcm, phrases, accurate=True), phrases)
+            better = match_wake(await self._run(pcm, phrases, accurate=True), phrases, name_alone=name_alone)
             if better:
                 return found[0], better[1]
         return found

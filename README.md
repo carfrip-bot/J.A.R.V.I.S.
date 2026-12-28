@@ -86,7 +86,8 @@ Una chiave rifiutata (401/403) sospende Cartesia finché non la cambi o premi «
 ## Wake-word
 
 È attiva di default (si può spegnere da Impostazioni). Le frasi sono libere, separate da virgola; il valore iniziale è
-`ciao jarvis, svegliati jarvis`. La frase viene riconosciuta anche dopo altro parlato (la TV, un discorso senza pause), e basta il solo
+`ciao jarvis, svegliati jarvis`. Funziona anche mentre JARVIS risponde: smette di leggere e si rimette in ascolto (in quel momento serve
+la frase intera, e conta sulla cancellazione dell'eco del browser). La frase viene riconosciuta anche dopo altro parlato (la TV, un discorso senza pause), e basta il solo
 «Jarvis» se è chiaro e fra le prime quattro parole: capita quindi che si attivi quando qualcuno lo nomina. Si può dire il comando nello stesso fiato: «ciao Jarvis, che ore sono?», anche di una parola sola
 («ciao Jarvis, buonanotte»).
 Dopo l'attivazione, a ogni risposta si torna in ascolto senza ripetere la frase; dopo qualche secondo
@@ -94,7 +95,7 @@ di silenzio (o con `Esc`) si torna ad aspettare la wake-word.
 
 Il riconoscimento è locale (faster-whisper): `base` (circa 145 MB) riconosce il nome, `small` (circa 480 MB) ritrascrive quello che
 viene detto insieme al nome o subito dopo, prima che il browser sia in ascolto. Si scaricano al primo avvio di JARVIS; finché `small`
-non è pronto si usa `base`. Il browser invia al server solo gli spezzoni in cui sente parlare. La wake-word è sospesa mentre l'assistente parla.
+non è pronto si usa `base`. Il browser invia al server solo gli spezzoni in cui sente parlare. La wake-word è sospesa solo mentre il browser sta già ascoltando o è aperta una finestra delle impostazioni.
 La finestra deve restare aperta; dopo l'avvio può servire un clic perché il browser abiliti l'audio.
 
 

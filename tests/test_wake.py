@@ -36,6 +36,10 @@ class WakeMatchTests(unittest.TestCase):
                 self.assertEqual(match_wake(heard, PHRASES), ("ciao jarvis", ""))
         self.assertEqual(match_wake("Betty Jarvis, che ore sono?", PHRASES), ("ciao jarvis", "che ore sono?"))
 
+    def test_over_a_reply_the_whole_phrase_is_needed(self):
+        self.assertIsNone(match_wake("Betty Jarvis", PHRASES, name_alone=False))
+        self.assertEqual(match_wake("Ciao Jarvis, basta così", PHRASES, name_alone=False), ("ciao jarvis", "basta così"))
+
     def test_custom_phrases(self):
         phrases = parse_phrases(" Ok computer ,, ")
         self.assertEqual(phrases, ["Ok computer"])

@@ -101,5 +101,23 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [{"type": "wake", "phrase": "ciao jarvis", "command": "accendi la tv"}])
 
 
+class OverReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_the_segment_after_the_marker_needs_the_whole_phrase(self):
+        wake = Fake("betty jarvis")
+        wake._model = object()
+        self.addCleanup(wake.close)
+        sent = []
+
+        async def send(_, message):
+            sent.append(message)
+
+        state = types.SimpleNamespace(settings={"wake_enabled": True, "wake_phrases": "ciao jarvis"}, wake=wake, latest_speech={})
+        with mock.patch.object(server, "send", send):
+            await server.State.hear(state, object(), SHORT, True)
+            self.assertEqual(sent, [])
+            await server.State.hear(state, object(), SHORT)
+        self.assertEqual(sent, [{"type": "wake", "phrase": "ciao jarvis", "command": ""}])
+
+
 if __name__ == "__main__":
     unittest.main()
