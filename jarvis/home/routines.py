@@ -26,18 +26,23 @@ def _key(text: str) -> str:
     return " ".join(_SAME_VERB.get(w, w) for w in words if w != ",")
 
 
-def parse_routines(text: str) -> dict[str, str]:
-    """«frase, altra frase = script.nome; frase = scene.nome» → {frase normalizzata: entity_id (o «a+b»)}."""
-    found = {}
+def listing(text: str) -> list[tuple[list[str], str]]:
+    """«frase, altra frase = script.nome; frase = scene.nome» → [([frasi come sono scritte], entity_id (o «a+b»))]."""
+    found = []
     for rule in re.split(r"[;\n]", text or ""):
         phrases, _, entity_id = rule.partition("=")
         targets = [t.strip().lower() for t in entity_id.split("+")]
         if not all(t.startswith(_ALLOWED) for t in targets):
             continue
-        for phrase in phrases.split(","):
-            if _key(phrase):
-                found[_key(phrase)] = "+".join(targets)
+        spoken = [p.strip() for p in phrases.split(",") if _key(p)]
+        if spoken:
+            found.append((spoken, "+".join(targets)))
     return found
+
+
+def parse_routines(text: str) -> dict[str, str]:
+    """{frase normalizzata: entity_id (o «a+b»)}."""
+    return {_key(phrase): targets for phrases, targets in listing(text) for phrase in phrases}
 
 
 def match(prompt: str, rules: str) -> str | None:

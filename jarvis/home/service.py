@@ -5,6 +5,7 @@ import re
 import time
 
 from ..agenda.http import Http
+from . import assistant
 from .client import HomeClient, entities_from_states
 from .language import KIND_OF, STOP, TIMED, Surface, addressed_elsewhere, content_tokens, norm, parse, stem
 from .models import CONTROL_DOMAINS, Action, Entity, HomeError, classify
@@ -29,6 +30,8 @@ _CHOOSING = {stem(word) for word in "direi dico intendo intendevo scelgo prendi 
 _ASKING = re.compile(r"\b(?:qual\w*|quant\w*|cosa|come|perche|chi|dove)\b")  # «qual è la prima?» domanda, non sceglie
 _FOLLOWUP = re.compile(r"^(?:e|anche|pure|poi|ora|adesso)\b")
 STATUS_LIMIT = 12
+TOOLBOX_TIMEOUT_S = 3  # sulla rete di casa bastano pochi millisecondi
+UNREACHABLE_TTL_S = 60
 LIGHTS_PHRASE = "accendi le luci"  # la frase chiave che vale per ogni richiesta di accendere «delle luci», senza dire quali
 _SOME = {"po", "qualch"}  # «un po' di luci», «qualche luce»
 _EVERY = re.compile(r"\b(?:tutt\w+|ogni)\b")  # «tutte le luci» le vuole tutte: resta un comando normale
@@ -51,6 +54,9 @@ class HomeService:
         self._auxiliary: set[str] = set()  # impostazioni, diagnostica ed entità nascoste: non sono dispositivi di chi parla
         self._auxiliary_known = False
         self._unit, self._meta_at = "°C", float("-inf")
+        self._startable: set[str] = set()  # script e scene che esistono davvero
+        self._unreachable_until = 0.0
+        self._asked = ""  # l'ultima domanda di chiarimento fatta dal modello
         self._cache: Catalog | None = None  # ultimo catalogo letto: serve a scartare senza rete le frasi che non nominano nulla di casa
         self._confirm = None  # {"plan", "question", "since", "said"}
         self._choice = None  # {"ask", "question", "since", "said"}
@@ -86,6 +92,7 @@ class HomeService:
                     pass
                 self._meta_at = self.clock()
             states = await client.states()
+        self._startable = {str(s.get("entity_id")) for s in states if str(s.get("entity_id")).startswith(("script.", "scene."))}
         entities = [e for e in entities_from_states(states, self._areas) if e.entity_id not in self._auxiliary]
         self._cache = Catalog(entities, self._unit, self.clock(), parse_excluded(self.settings["home_exclude"]))
         return self._cache
@@ -149,10 +156,12 @@ class HomeService:
         return _stream(lines)
 
     # ------------------------------------------------------------------ ingresso
-    async def reply(self, prompt: str, history: list, notify=None, waiting: bool = False):
+    async def reply(self, prompt: str, history: list, notify=None, waiting: bool = False, commands: bool = True):
         """Flusso di testo per la risposta, o None se la frase non riguarda la casa.
 
         `waiting`: posta o agenda hanno una bozza o un evento in sospeso, e un «sì» potrebbe essere per loro.
+        Con `commands` False si trattano solo conferme e frasi chiave: il resto lo sceglie il modello (vedi `toolbox`).
+        Il riconoscimento delle parole qui sotto resta per quando il modello non risponde.
         """
         if not self.enabled():
             return None
@@ -163,7 +172,8 @@ class HomeService:
             if handled is not None:
                 return self._emit(handled)
         routine = match_routine(prompt, self.settings["home_routines"])
-        if routine is not None:
+        # «cucina» in risposta a «in quale stanza?» del modello non è la frase chiave.
+        if routine is not None and not (self._asked and self._last_reply_is(history, self._asked)):
             # «cucina» subito dopo «in quale stanza?» è la risposta alla domanda, non la frase chiave.
             if self._choice is not None and parse(prompt) is None:
                 handled = await self._handle_choice(text, history)
@@ -172,6 +182,12 @@ class HomeService:
             lines = await self._run_routine(routine)
             if lines is not None:
                 return self._emit(lines)
+        if not commands:
+            if self._choice is not None and parse(prompt) is None:
+                handled = await self._handle_choice(text, history)
+                if handled is not None:
+                    return self._emit(handled)
+            return None
         if addressed_elsewhere(prompt):
             self._choice = None
             return None
@@ -187,6 +203,71 @@ class HomeService:
             if surfaces is None:
                 return None
         lines = await self._run_surfaces(surfaces)
+        return self._emit(lines) if lines else None
+
+    # ------------------------------------------------------------------ scelta del modello
+    async def toolbox(self) -> dict | None:
+        """Che cosa il modello può scegliere adesso. None se la casa non si legge: se ne occupa il riconoscimento delle parole."""
+        if self.clock() < self._unreachable_until:
+            return None
+        try:
+            catalog = await asyncio.wait_for(self._catalog(), TOOLBOX_TIMEOUT_S)
+        except (HomeError, asyncio.TimeoutError):
+            self._unreachable_until = self.clock() + UNREACHABLE_TTL_S  # spento: non si fa aspettare ogni frase
+            return None
+        return assistant.toolbox(catalog, self.settings["home_routines"], self._startable)
+
+    async def act(self, box: dict, prompt: str):
+        """Esegue quello che il modello ha scelto, con gli stessi controlli dei comandi riconosciuti a parole."""
+        calls = box["calls"][:6]
+        if not calls:
+            return None
+        self._confirm = self._choice = self._last = None
+        self._asked = ""
+        if TIMED.search(norm(prompt)) and any(name in ("comanda_casa", "avvia_routine") for name, _ in calls):
+            return self._emit(["Non so ancora programmare i comandi per più tardi: dimmelo quando vuoi che lo faccia."])
+        lines: list[str] = []
+        for name, args in calls:
+            if name == "chiedi_chiarimento":
+                self._asked = " ".join(str(args.get("domanda") or "Quale intende?").split())[:200]
+                lines.append(self._asked)
+                break
+            if name == "avvia_routine":
+                targets = box["routines"].get(args.get("nome"))
+                ran = await self._run_routine(targets) if targets else None
+                lines.extend(ran or ["Non trovo quella routine in Home Assistant."])
+                continue
+            try:
+                catalog = await self._catalog()
+            except HomeError as exc:
+                lines.append(str(exc))
+                break
+            codes = args.get("dispositivi")
+            codes = codes if isinstance(codes, list) else [codes]
+            ids = dict.fromkeys(box["devices"].get(str(code)) for code in codes)
+            targets = [catalog.by_id[i] for i in ids if i in catalog.by_id and not catalog.is_excluded(catalog.by_id[i])]
+            verb = "status" if name == "stato_casa" else assistant.ACTIONS.get(str(args.get("azione")))
+            if not targets or not verb:
+                lines.append("Non ho capito quale dispositivo intende.")
+                continue
+            try:
+                value = float(args["valore"])
+            except (KeyError, TypeError, ValueError):
+                value = None
+            kinds = frozenset(classify(e) for e in targets)
+            surface = Surface(
+                verb=verb, kinds=kinds, plural=len(targets) > 1, value=value,
+                unit="" if value is None else "degrees" if kinds == {"climate"} else "percent",
+                relative=verb in ("raise", "lower") and value is not None,
+                query=assistant.FILTERS.get(str(args.get("filtro")), "any") if verb == "status" else "", text=norm(prompt),
+            )
+            outcome = Plan([], targets, surface) if verb == "status" else make_plan(surface, targets, catalog, self.settings["home_sensitive"])
+            if outcome is None:
+                lines.append(f"Non posso farlo con {join_names([_clean(e.name) for e in targets])}.")
+                continue
+            lines.extend(await self._outcome(outcome, catalog, surface))
+            if self._confirm:
+                break
         return self._emit(lines) if lines else None
 
     async def _run_routine(self, targets: str) -> list[str] | None:

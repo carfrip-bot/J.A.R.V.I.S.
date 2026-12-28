@@ -222,6 +222,13 @@ rilegge l'evento e aspetta un «sì» (si può ancora correggere: «fallo alle 1
 
 ## Domotica (Home Assistant)
 
+**Chi decide che cosa fare.** Le frasi chiave delle routine e le conferme («sì») partono subito. Per tutto il resto è il
+modello IA a ragionare sulla richiesta, anche indiretta («qui non ci vedo»), e a scegliere dispositivo, azione, routine o
+una domanda di chiarimento, insieme alle scelte su posta, agenda e web. Il codice esegue con le regole di sempre
+(dispositivi esclusi, conferma per cancelli e serrature, niente comandi «per dopo», controllo dello stato). Se il modello
+non risponde, i comandi si riconoscono dalle parole come descritto sotto. Con i modelli cloud, a ogni frase vanno al
+fornitore i nomi, le stanze e lo stato dei dispositivi non esclusi.
+
 JARVIS comanda la casa tramite **Home Assistant**, che resta il «cervello» domotico: gira su un'altra macchina (Raspberry Pi, mini PC,
 NAS, contenitore Docker), parla con i dispositivi (Shelly, Zigbee, Matter, Hue…) e JARVIS gli dà ordini via API REST con un token.
 L'app Android di Home Assistant non fa da server: è un client, utile per usarla a mano.
@@ -235,7 +242,7 @@ del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa
 «quanti gradi ci sono in camera?», «ci sono finestre aperte?», «ho lasciato qualcosa di acceso?».
 
 **Come ragiona**
-- Il comando si capisce senza modello, subito. Una frase che non nomina nulla della casa («spegni il computer», «accendi la musica»)
+- Senza modello (quando non risponde), il comando si riconosce dalle parole, subito. Una frase che non nomina nulla della casa («spegni il computer», «accendi la musica»)
   non fa nemmeno una richiesta a Home Assistant.
 - Ogni parola della frase deve essere spiegata da un dispositivo o da una stanza: se non lo è, JARVIS dice che non trova quel dispositivo,
   non ne sceglie uno simile. Se ne trova più d'uno chiede quale («Quale intendi: Lampadario o Lampada divano?») e accetta il nome,

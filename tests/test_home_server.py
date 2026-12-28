@@ -1,12 +1,13 @@
 """Il giro completo nel server: frase, casa simulata, voce, cronologia privata, conferme. Esegui con: python -m unittest discover -s tests"""
 
 import asyncio
+import re
 import unittest
 from unittest import mock
 
 from jarvis import server
 from jarvis.home.service import HomeService
-from jarvis.home.simulator import HomeSimulator
+from jarvis.home.simulator import HomeSimulator, _state
 from jarvis.memory import MemoryStore
 from test_agenda_agent import temp_settings
 
@@ -90,10 +91,10 @@ class HomeTurnTests(unittest.IsolatedAsyncioTestCase):
     async def test_ordinary_talk_does_not_touch_home_assistant(self):
         self.make()
         await self.say("accendi la luce della cucina")
-        requests = self.sim.requests
+        calls = list(self.sim.calls)
         for phrase in ("che ore sono", "spegni il computer", "raccontami una storia", "come si accende una luce led"):
             await self.say(phrase)
-        self.assertEqual(self.sim.requests, requests)
+        self.assertEqual(self.sim.calls, calls)  # nessun comando mandato alla casa
         self.assertEqual(len(self.cloud_seen), 4)
 
     async def test_disabled_home_leaves_the_chat_alone(self):
@@ -115,7 +116,12 @@ class HomeAndAgendaTests(unittest.IsolatedAsyncioTestCase):
         agent, self.sent = self.state.agent, []
         del agent.reply  # torna l'agente vero
 
-        async def decide(prompt, history, pending_event=None, pending_email=None, web=None):
+        async def decide(prompt, history, pending_event=None, pending_email=None, web=None, home=None):
+            if home and prompt.startswith("accendi"):  # come il modello vero: un comando per la casa non è il testo della mail
+                code = re.search(r"^(d\d+): Luce cucina,", home["context"], re.M).group(1)
+                home["calls"].append(("comanda_casa", {"dispositivi": [code], "azione": "accendi"}))
+                home["answered"] = True
+                return []
             if prompt.startswith("scrivi"):
                 return [("prepara_email", {"destinatario": "anna@example.com"})]
             return [("prepara_email", {"oggetto": "Avviso", "testo": prompt})] if pending_email else []
@@ -145,6 +151,84 @@ class HomeAndAgendaTests(unittest.IsolatedAsyncioTestCase):
         await self.say("arrivo alle otto")
         await self.say("accendi la luce della cucina")
         self.assertEqual(self.sim.entities["light.cucina"]["state"], "on")
+
+class HomeChosenByTheModelTests(unittest.IsolatedAsyncioTestCase):
+    """Il modello (finto) sceglie, il codice esegue e controlla."""
+
+    make_home, say = HomeTurnTests.make, HomeTurnTests.say
+
+    def make(self, choices, **settings):
+        self.make_home()
+        self.sim.entities["script.buonanotte"] = _state("script.buonanotte", "off", friendly_name="Buonanotte")
+        self.state.settings.update({"agenda_ai": "cloud", **settings}, save=False)
+        del self.state.agent.reply  # torna l'agente vero
+        self.asked = []
+
+        async def chat(model, messages, tools=None, temperature=None):
+            prompt, system = messages[-1]["content"], messages[0]["content"]
+            self.asked.append((prompt, system))
+
+            def code(name):
+                return re.search(rf"^(d\d+): {name},", system, re.M).group(1)
+
+            calls = choices[prompt](code) if prompt in choices else []
+            yield {"content": "" if calls else "NO", "tool_calls": [{"function": {"name": n, "arguments": a}} for n, a in calls]}
+
+        self.state.agent.cloud_chat = chat
+
+    def device(self, name, action, **more):
+        return lambda code: [("comanda_casa", {"dispositivi": [code(name)], "azione": action, **more})]
+
+    async def test_an_indirect_request_is_understood_and_checked(self):
+        self.make({"qui in cucina non ci vedo": self.device("Luce cucina", "accendi")})
+        await self.say("qui in cucina non ci vedo")
+        self.assertEqual(self.sim.entities["light.cucina"]["state"], "on")
+        self.assertEqual(self.last, "Luce cucina accesa.")
+        self.assertEqual(self.state.history[-2]["private"], "qui in cucina non ci vedo")
+        self.assertEqual(self.cloud_seen, [])  # nessuna seconda chiamata: la risposta la compone il codice
+
+    async def test_the_gate_still_wants_a_yes_and_the_yes_skips_the_model(self):
+        self.make({"fammi entrare in garage": self.device("Porta garage", "apri")})
+        await self.say("fammi entrare in garage")
+        self.assertIn("Vuoi davvero aprire Porta garage?", self.last)
+        self.assertEqual(self.sim.entities["cover.garage"]["state"], "closed")
+        await self.say("sì")
+        self.assertEqual(self.sim.entities["cover.garage"]["state"], "open")
+        self.assertEqual(len(self.asked), 1)
+
+    async def test_a_routine_can_be_asked_in_other_words_and_key_phrases_skip_the_model(self):
+        self.make({"sono stanco, vado a dormire": lambda code: [("avvia_routine", {"nome": "buonanotte"})]})
+        await self.say("sono stanco, vado a dormire")
+        await self.say("buonanotte")
+        self.assertEqual([c[2]["entity_id"] for c in self.sim.calls], ["script.buonanotte"] * 2)
+        self.assertEqual([prompt for prompt, _ in self.asked], ["sono stanco, vado a dormire"])
+
+    async def test_later_is_never_done_now_and_unknown_codes_do_nothing(self):
+        self.make({"accendi la cucina tra un'ora": self.device("Luce cucina", "accendi"),
+                   "accendi quella cosa": lambda code: [("comanda_casa", {"dispositivi": ["d999"], "azione": "accendi"})]})
+        for prompt in ("accendi la cucina tra un'ora", "accendi quella cosa"):
+            await self.say(prompt)
+        self.assertEqual(self.sim.calls, [])
+
+    async def test_excluded_devices_are_not_even_shown(self):
+        self.make({}, home_exclude="luce cucina")
+        await self.say("che differenza c'è tra un lago e uno stagno")
+        self.assertNotIn("Luce cucina", self.asked[0][1])
+        self.assertIn("Porta garage", self.asked[0][1])
+        self.assertEqual(self.sim.calls, [])
+        self.assertEqual(len(self.cloud_seen), 1)  # non riguarda la casa: risponde la chat
+
+    async def test_without_the_model_the_words_still_work(self):
+        self.make({})
+
+        async def down(*args, **kwargs):
+            raise RuntimeError("giù")
+            yield
+
+        self.state.agent.cloud_chat = down
+        await self.say("accendi la luce della cucina")
+        self.assertEqual(self.sim.entities["light.cucina"]["state"], "on")
+
 
 if __name__ == "__main__":
     unittest.main()

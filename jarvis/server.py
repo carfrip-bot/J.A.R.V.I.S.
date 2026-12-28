@@ -190,6 +190,12 @@ async def speak(state: State, ws, turn: int, queue: asyncio.Queue, started: floa
         seq += 1
 
 
+async def _chain(*streams):
+    for stream in streams:
+        async for delta in stream:
+            yield delta
+
+
 async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     started = time.perf_counter()
     queue: asyncio.Queue = asyncio.Queue()
@@ -209,14 +215,29 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
             previous = state.history[:-1]
             # La casa viene per prima: un comando («accendi la luce») o una conferma («sì») non devono finire altrove.
             # Fa eccezione il testo appena chiesto per una mail o un evento: può contenere qualsiasi parola e non è un ordine.
+            # Conferme e frasi chiave partono subito; per il resto è il modello a scegliere che cosa fare.
+            house = None
             if state.home.enabled() and not state.agent.awaits_text(previous):
-                home = await state.home.reply(prompt, previous, notify, waiting=state.agent.has_pending())
+                home = await state.home.reply(prompt, previous, notify, waiting=state.agent.has_pending(), commands=False)
+                if home is None and (house := await state.home.toolbox()) is None:  # casa non leggibile: il parser lo dice
+                    home = await state.home.reply(prompt, previous, notify, waiting=state.agent.has_pending())
             agenda = None
             # Una bozza in corso ha la precedenza sul notiziario («buone notizie» può essere il testo della mail).
             web_first = state.web.explicit(prompt) or (state.web.headlines(prompt) and not state.agent.has_pending())
-            route = {"tool": WEB_TOOL} if state.web.enabled() else {}  # una scelta sola fra posta, calendario e web
-            if home is None and state.settings["agenda_enabled"] and not web_first:
-                agenda = await state.agent.reply(prompt, previous, notify, route)
+            route = {"tool": WEB_TOOL} if state.web.enabled() else {}  # una scelta sola fra casa, posta, calendario e web
+            if house:
+                route["home"] = house
+            if home is None and not web_first:
+                if state.settings["agenda_enabled"]:
+                    agenda = await state.agent.reply(prompt, previous, notify, route)
+                elif house:
+                    await state.agent.choose_only(prompt, previous, route, notify)
+            if house and house["calls"]:
+                home = await state.home.act(house, prompt)
+                if home and agenda:  # «accendi la luce e dimmi che impegni ho»
+                    home, agenda = _chain(home, agenda), None
+            elif house and not house["answered"] and agenda is None and not web_first:  # modello assente: valgono le parole
+                home = await state.home.reply(prompt, previous, notify, waiting=state.agent.has_pending())
             private = agenda is not None or home is not None
             # Con una bozza a metà la frase può esserne il testo: va al web solo se lo chiede o vuole le notizie.
             if not private and (state.web.direct(prompt) or not state.agent.has_pending()):

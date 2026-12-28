@@ -150,7 +150,7 @@ def _today_line(now: datetime) -> str:
 
 
 def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None = None, pending_email: dict | None = None,
-                  web: bool = False) -> str:
+                  web: bool = False, home: str = "", agenda: bool = True) -> str:
     today = now.date()
     days = ", ".join(f"{WEEKDAYS[(today + timedelta(i)).weekday()]} = {today + timedelta(i)}" for i in range(14))
     pending = ""
@@ -194,8 +194,7 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
             "- Se la frase non riguarda i SUOI impegni o la SUA posta (conoscenze, chiacchiere, meteo, ricette, scrivere "
             "un testo, altri comandi), non chiamare nulla e rispondi soltanto: NO\n"
         )
-    return (
-        f"{task}{search}"
+    reading = (
         "- leggi_calendario: impegni, appuntamenti, riunioni, orari, programmi, tempo libero. Anche quando chiede "
         "indirettamente: «sono libero?», «ce la faccio ad andare in palestra?», «mi tocca correre?», «che mi aspetta?».\n"
         "- leggi_mail: posta, messaggi, «mi ha scritto qualcuno?», «cosa voleva Anna?», che cosa dice una mail.\n"
@@ -208,7 +207,15 @@ def decide_prompt(now: datetime, history: list[dict], pending_event: dict | None
         "- Per leggere il calendario, ricava le date dall'elenco «Prossimi giorni» qui sotto; un giorno della settimana è il prossimo in elenco. "
         "Senza indicazioni di tempo, da oggi a 7 giorni; se cerca un impegno preciso, da oggi a 90 giorni.\n"
         "- Le domande di seguito («e venerdì?», «e cosa dice?») si riferiscono alla conversazione recente: chiama di nuovo lo strumento.\n"
-        f"{otherwise}"
+    )
+    if home:
+        task = "Decidi che cosa serve per la frase dell'utente: comandare o interrogare la casa, " + (
+            "il suo calendario, la sua posta, " if agenda else "") + ("il web " if web else "") + "o niente.\n"
+        otherwise = otherwise.replace("comandi, ", "comandi che non riguardano la casa, ").replace(
+            "altri comandi", "comandi che non riguardano la casa").replace("Se la frase non riguarda i SUOI", "Se la frase non riguarda la casa, i SUOI")
+    return (
+        f"{task}{search}{reading if agenda else ''}"
+        f"{otherwise}{home}"
         f"{_today_line(now)}\nProssimi giorni: {days}.\n"
         f"Conversazione recente:\n{_recent(history)}{pending}"
     )
@@ -572,7 +579,7 @@ class AgendaAgent:
                 return self.service.answer(prompt)  # la bozza resta in attesa: scade da sola
             mode = self._mode()
             try:
-                calls = await asyncio.wait_for(self.decide(prompt, history, pending_email=draft), DECIDE_TIMEOUT_S)
+                calls = await asyncio.wait_for(self.decide(prompt, history, pending_email=draft, **self._in_house(route)), DECIDE_TIMEOUT_S)
             except Exception as exc:
                 self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
                 print(f"[agenda] modifica bozza email non riuscita ({mode}): {exc!r}")
@@ -604,7 +611,7 @@ class AgendaAgent:
                 return self.service.answer(prompt)
             mode = self._mode()
             try:
-                calls = await asyncio.wait_for(self.decide(prompt, history, pending), DECIDE_TIMEOUT_S)
+                calls = await asyncio.wait_for(self.decide(prompt, history, pending, **self._in_house(route)), DECIDE_TIMEOUT_S)
             except Exception as exc:
                 self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
                 print(f"[agenda] chiarimento evento non riuscito ({mode}): {exc!r}")
@@ -633,7 +640,9 @@ class AgendaAgent:
                 and not getattr(self.service, "writable_mail", lambda: [])()):
             return self._literal("Per inviare email serve collegare Google OAuth con l'ambito gmail.send; gli account IMAP restano in sola lettura.")
         if not self._has_accounts():
-            return self.service.answer(prompt)
+            answer = self.service.answer(prompt)
+            if answer is not None or not route.get("home"):
+                return answer
         mode = self._mode()
         if time.monotonic() < self._down_until.get(mode, 0):
             return self._without_model(prompt)
@@ -655,7 +664,7 @@ class AgendaAgent:
 
     async def choose(self, prompt: str, history: list[dict], route: dict) -> list[tuple[str, dict]]:
         """Che cosa serve per questa frase: le letture o le azioni su agenda e posta; la ricerca sul web torna in `route`."""
-        calls = await asyncio.wait_for(self.decide(prompt, history, web=route.get("tool")), DECIDE_TIMEOUT_S)
+        calls = await asyncio.wait_for(self.decide(prompt, history, web=route.get("tool"), **self._in_house(route)), DECIDE_TIMEOUT_S)
         text = normalize(prompt)
         if route.get("tool"):
             searches = [args for name, args in calls if name == "cerca_web"]
@@ -670,10 +679,27 @@ class AgendaAgent:
         if not self._wants_to_send(text, prompt):
             calls = [c for c in calls if c[0] != "prepara_email"]
         # «Ho un buco domani», detto a voce senza punto interrogativo, è comunque una domanda sulla sua agenda.
-        if not calls and not route.get("wanted") and (
+        if not calls and not route.get("wanted") and not (route.get("home") or {}).get("calls") and (
                 _COLLOQUIAL_CALENDAR.search(text) or (_CALENDAR_TOPIC.search(text) and _PERSONAL.search(text))):
             calls = self._fast_calls(prompt) or []
         return calls
+
+    @staticmethod
+    def _in_house(route: dict) -> dict:
+        return {"home": route["home"]} if route.get("home") else {}
+
+    async def choose_only(self, prompt: str, history: list[dict], route: dict, notify=None):
+        """Agenda e posta spente: al modello si chiede solo di casa e web."""
+        mode = self._mode()
+        if time.monotonic() < self._down_until.get(mode, 0):
+            return
+        try:
+            await self.choose(prompt, history, route)
+        except Exception as exc:
+            self._down_until[mode] = time.monotonic() + RETRY_AFTER_S
+            print(f"[agenda] modello non disponibile ({mode}): {exc!r}")
+            if notify:
+                notify(MODEL_DOWN[mode])
 
     def _prepare_email(self, args: dict):
         previous = self._pending_email or {}
@@ -800,8 +826,11 @@ class AgendaAgent:
         return self._literal(f"Ho aggiunto {self._describe(event)} al calendario {saved}.")
 
     async def decide(self, prompt: str, history: list[dict], pending_event: dict | None = None, pending_email: dict | None = None,
-                     web: dict | None = None) -> list[tuple[str, dict]]:
-        system = decide_prompt(self.service.now(), history, pending_event, pending_email, web=web is not None)
+                     web: dict | None = None, home: dict | None = None) -> list[tuple[str, dict]]:
+        """Le scelte del modello su agenda, posta e web. Quelle sulla casa vanno in `home["calls"]` (vedi home/assistant.py)."""
+        agenda = home is None or bool(self.settings["agenda_enabled"] and self._has_accounts())
+        system = decide_prompt(self.service.now(), history, pending_event, pending_email, web=web is not None,
+                               home=home["context"] if home else "", agenda=agenda)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         calls, said = [], ""
         allowed = {"leggi_mail", "leggi_calendario", "leggi_riepilogo"}
@@ -809,17 +838,23 @@ class AgendaAgent:
             allowed.add("proponi_evento")
         if getattr(self.service, "writable_mail", lambda: [])():
             allowed.add("prepara_email")
-        tools = [tool for tool in TOOLS if tool["function"]["name"] in allowed] + ([web] if web else [])
-        names = TOOL_NAMES | ({web["function"]["name"]} if web else set())
+        if not agenda:
+            allowed = set()
+        tools = [tool for tool in TOOLS if tool["function"]["name"] in allowed] + ([web] if web else []) + (home["tools"] if home else [])
+        in_house = home["names"] if home else set()
+        names = TOOL_NAMES | in_house | ({web["function"]["name"]} if web else set())
         async with contextlib.aclosing(self._chat(messages, tools, 0)) as stream:
             async for message in stream:
                 for call in message.get("tool_calls") or []:
                     function = call.get("function") or {}
                     if function.get("name") in names:
-                        calls.append((function["name"], _arguments(function.get("arguments"))))
+                        chosen = home["calls"] if function["name"] in in_house else calls
+                        chosen.append((function["name"], _arguments(function.get("arguments"))))
                 said += message.get("content") or ""
-                if not calls and (said.strip().upper().startswith("NO") or len(said) > 80):
-                    break  # non serve l'agenda: si ferma il modello invece di lasciarlo rispondere a vuoto
+                if not calls and not (home and home["calls"]) and (said.strip().upper().startswith("NO") or len(said) > 80):
+                    break  # non serve nulla: si ferma il modello invece di lasciarlo rispondere a vuoto
+        if home:
+            home["answered"] = True
         return calls
 
     # ------------------------------------------------------------------ lettura
