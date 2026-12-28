@@ -97,7 +97,7 @@ class SearchError(Exception):
 
 
 async def tavily_search(api_key: str, query: str, **options) -> list[dict]:
-    payload = {"query": query, "search_depth": "basic", "max_results": MAX_RESULTS, **options}
+    payload = {"query": query, "search_depth": "fast", "max_results": MAX_RESULTS, **options}
     timeout = aiohttp.ClientTimeout(total=SEARCH_TIMEOUT_S)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:

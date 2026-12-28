@@ -114,6 +114,9 @@ Il modello locale è l'ultimo ripiego e viene sempre provato.
   aspetta la scadenza: utile dopo aver ricaricato il credito.
 - Se un modello fallisce **dopo** aver iniziato a rispondere, l'errore viene mostrato e non si passa a un altro modello:
   non si può ricucire una risposta a metà.
+- Se il modello Groq scelto è oltre quota o sovraccarico si provano gli altri modelli Groq (ognuno ha i propri limiti)
+  prima di passare a Gemini, che risponde molto più lentamente. Il piano gratuito concede pochi token al minuto e
+  poche richieste al giorno per modello, e ogni domanda ne usa due.
 - Groq usa l'API compatibile OpenAI (`api.groq.com/openai/v1`) con ragionamento al minimo e non incluso nella risposta
   (`low` per GPT-OSS, `none` per Qwen). Se un modello rifiuta il parametro, si riprova senza.
 - Gemini: modello predefinito `gemini-3.5-flash-lite`; in caso di sovraccarico si prova

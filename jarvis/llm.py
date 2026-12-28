@@ -13,13 +13,17 @@ import time
 
 import aiohttp
 
-from .config import GEMINI_FALLBACKS, GROQ_BASE, HISTORY_LIMIT, OLLAMA_BASE
+from .config import GEMINI_FALLBACKS, GROQ_BASE, GROQ_MODELS, HISTORY_LIMIT, OLLAMA_BASE
 
 
 class LLMError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, retry_after: str | None = None):
         super().__init__(message)
         self.status = status
+        try:
+            self.retry_after = float(retry_after)  # secondi indicati dal fornitore
+        except (TypeError, ValueError):
+            self.retry_after = 30.0
 
 
 def _window(messages: list[dict]) -> list[dict]:
@@ -191,7 +195,35 @@ async def _sse_text(lines):
                 yield text
 
 
+_groq_busy_until: dict[str, float] = {}  # modelli Groq oltre quota, fino a quando
+
+
 async def _stream_groq(api_key: str, model: str, messages: list[dict], system_prompt: str, tools=None):
+    """Il modello scelto e, se è oltre quota o sovraccarico, gli altri di Groq: ognuno ha i suoi limiti e risponde
+    molto prima del ripiego su un altro fornitore. La scelta dell'utente non cambia."""
+    candidates = list(dict.fromkeys((model, *GROQ_MODELS)))
+    ready = [m for m in candidates if time.monotonic() >= _groq_busy_until.get(m, 0)] or candidates
+    failure = None
+    for current in ready:
+        replied = False
+        try:
+            async with contextlib.aclosing(_stream_groq_model(api_key, current, messages, system_prompt, tools)) as stream:
+                async for item in stream:
+                    replied = True
+                    yield item
+            return
+        except LLMError as exc:
+            # Chiave rifiutata, rete o risposta già iniziata: cambiare modello non serve.
+            if replied or (current == model and exc.status not in BUSY_CODES):
+                raise
+            if exc.status in BUSY_CODES:
+                _groq_busy_until[current] = time.monotonic() + exc.retry_after
+            failure = failure or exc
+            print(f"[llm] Groq, {current}: {exc}")
+    raise failure
+
+
+async def _stream_groq_model(api_key: str, model: str, messages: list[dict], system_prompt: str, tools=None):
     """Testo in streaming; con `tools` (senza streaming) solo le chiamate agli strumenti."""
     if not api_key:
         raise LLMError("Chiave API Groq mancante: inseriscila nelle impostazioni.", 401)
@@ -217,7 +249,7 @@ async def _stream_groq(api_key: str, model: str, messages: list[dict], system_pr
                         if attempt == 0 and response.status == 400 and options and "reasoning" in detail.lower():
                             _groq_without_reasoning.add(model)  # parametro non accettato: si riprova senza
                             continue
-                        raise LLMError(f"Groq HTTP {response.status}: {detail}", response.status)
+                        raise LLMError(f"Groq HTTP {response.status}: {detail}", response.status, response.headers.get("retry-after"))
                     if tools:
                         choices = (await response.json()).get("choices") or [{}]
                         for call in (choices[0].get("message") or {}).get("tool_calls") or []:

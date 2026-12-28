@@ -151,6 +151,41 @@ async def lines(*items):
         yield item
 
 
+class GroqModelFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        llm._groq_busy_until.clear()
+        self.addCleanup(llm._groq_busy_until.clear)
+        self.asked = []
+
+    async def ask(self, errors, model="openai/gpt-oss-120b"):
+        async def stream(api_key, current, *args, **kwargs):
+            self.asked.append(current)
+            if current in errors:
+                raise errors[current]
+            yield current
+
+        with mock.patch.object(llm, "_stream_groq_model", stream):
+            return [item async for item in llm._stream_groq("chiave", model, [], "sys")]
+
+    async def test_over_quota_model_hands_over_to_the_next_one_and_is_skipped_for_a_while(self):
+        busy = {"openai/gpt-oss-120b": LLMError("Groq HTTP 429", 429, "40")}
+        self.assertEqual(await self.ask(busy), ["openai/gpt-oss-20b"])
+        self.assertEqual(await self.ask(busy), ["openai/gpt-oss-20b"])
+        self.assertEqual(self.asked, ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "openai/gpt-oss-20b"])
+
+    async def test_rejected_key_is_not_retried_on_other_models(self):
+        with self.assertRaises(LLMError):
+            await self.ask({"openai/gpt-oss-120b": LLMError("Groq HTTP 401", 401)})
+        self.assertEqual(self.asked, ["openai/gpt-oss-120b"])
+
+    async def test_all_over_quota_reports_the_quota_error(self):
+        busy = {model: LLMError(model, 429) for model in llm.GROQ_MODELS}
+        with self.assertRaises(LLMError) as raised:
+            await self.ask(busy)
+        self.assertEqual(raised.exception.status, 429)
+        self.assertEqual(self.asked, llm.GROQ_MODELS)
+
+
 class GroqStreamParsingTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_answer_text_is_extracted(self):
         stream = lines(
