@@ -1,6 +1,7 @@
 """Wake-word locale: whisper "base" trascrive i brevi spezzoni di parlato inviati dal browser.
 
 L'audio non lascia il PC. Le frasi sono libere: il confronto è sul testo, tollerante agli errori.
+«base» basta per riconoscere il nome ma non per capire il resto: quello che viene detto dopo si ritrascrive con "small".
 """
 
 import asyncio
@@ -13,7 +14,11 @@ from difflib import SequenceMatcher
 SAMPLE_RATE = 16000
 MIN_BYTES, MAX_BYTES = int(SAMPLE_RATE * 0.3) * 2, SAMPLE_RATE * 10 * 2
 MODEL = "base"
+COMMAND_MODEL = "small"
 MAX_PENDING = 2
+LONG_SEGMENT = SAMPLE_RATE * 5  # byte di 2,5 s: oltre, c'è probabilmente più del solo nome, anche se «base» non l'ha colto
+# Una parola sola dopo il nome vale come comando («buonanotte»), ma non un intercalare.
+_FILLERS = {"ciao", "jarvis", "ecco", "allora", "signore", "pronto", "grazie", "senti", "scusa", "dimmi"}
 
 
 def parse_phrases(text: str) -> list[str]:
@@ -45,6 +50,15 @@ def _similar(heard: list[str], wanted: list[str]) -> bool:
     return _ratio(joined, "".join(wanted)) >= 0.82 and _ratio(joined[-len(name):], name) >= 0.65
 
 
+def _command(words: list[str]) -> str:
+    """Le parole dette dopo il nome, se sono un comando e non un rumore o un intercalare."""
+    if len(words) == 1:
+        word = _normalize(words[0])
+        if len(word) < 4 or word in _FILLERS:
+            return ""
+    return " ".join(words)
+
+
 def match_wake(transcript: str, phrases: list[str]) -> tuple[str, str] | None:
     """Cerca una frase di attivazione all'inizio. Ritorna (frase, eventuale comando che segue)."""
     tokens = [(w, n) for w in transcript.split() if (n := _normalize(w))]
@@ -56,15 +70,18 @@ def match_wake(transcript: str, phrases: list[str]) -> tuple[str, str] | None:
                 if size < 1 or len(window) != size or not _similar([n for _, n in window], wanted):
                     continue
                 rest = [w for w, _ in tokens[skip + size :]]
-                return phrase, " ".join(rest) if len(rest) >= 2 else ""
+                return phrase, _command(rest)
     return None
 
 
 class WakeDetector:
     def __init__(self):
         self._model = None
+        self._command_model = None
+        self._command_loading = False
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wake")
+        self._command_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="command")
         self._pending = 0
         self.failed = False
 
@@ -72,27 +89,51 @@ class WakeDetector:
     def status(self) -> str:
         return "ready" if self._model else "error" if self.failed else "loading"
 
+    @staticmethod
+    def _new_model(name: str, most_threads: int):
+        import psutil
+        from faster_whisper import WhisperModel
+
+        threads = max(2, min(most_threads, (psutil.cpu_count(logical=False) or 4) // 2))
+        return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=threads)
+
     def _load(self):
         with self._lock:
             if self._model is None:
-                import psutil
-                from faster_whisper import WhisperModel
+                self._model = self._new_model(MODEL, 4)
 
-                threads = max(2, min(4, (psutil.cpu_count(logical=False) or 4) // 2))
-                self._model = WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=threads)
+    def _load_command(self):
+        try:
+            self._command_model = self._new_model(COMMAND_MODEL, 8)
+        except Exception as exc:  # senza, i comandi si trascrivono con «base»
+            print(f"[wake] modello {COMMAND_MODEL} non disponibile: {exc}")
+        finally:
+            self._command_loading = False
 
-    def _transcribe(self, pcm: bytes, phrases: list[str]) -> str:
+    def load_command(self):
+        """Carica il modello preciso senza far aspettare nessuno: il primo scaricamento pesa centinaia di MB.
+        Un thread «daemon», così chiudere JARVIS non resta in attesa della fine dello scaricamento."""
+        if self._command_model is None and not self._command_loading:
+            self._command_loading = True
+            threading.Thread(target=self._load_command, daemon=True, name="command-model").start()
+
+    def _transcribe(self, pcm: bytes, phrases: list[str], accurate: bool = False) -> str:
         import numpy as np
 
         self._load()
         audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
         # Suggerisce solo il nome, non l'intera frase: così il rumore non la "inventa".
         names = " ".join(dict.fromkeys(p.split()[-1].title() for p in phrases))
-        segments, _ = self._model.transcribe(
-            audio, language="it", beam_size=1, condition_on_previous_text=False,
+        model = (self._command_model or self._model) if accurate else self._model
+        segments, _ = model.transcribe(
+            audio, language="it", beam_size=5 if accurate else 1, condition_on_previous_text=False,
             without_timestamps=True, hotwords=names,
         )
         return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6 and s.avg_logprob > -1.2)
+
+    async def _run(self, pcm: bytes, phrases: list[str], accurate: bool = False) -> str:
+        pool = self._command_pool if accurate else self._pool
+        return await asyncio.get_running_loop().run_in_executor(pool, self._transcribe, pcm, phrases, accurate)
 
     async def load(self):
         try:
@@ -102,17 +143,34 @@ class WakeDetector:
             self.failed = True
             print(f"[wake] modello non disponibile: {exc}")
 
+    @staticmethod
+    def _valid(pcm: bytes) -> bool:
+        return MIN_BYTES <= len(pcm) <= MAX_BYTES and len(pcm) % 2 == 0
+
     async def detect(self, pcm: bytes, phrases: list[str]) -> tuple[str, str] | None:
-        valid = MIN_BYTES <= len(pcm) <= MAX_BYTES and len(pcm) % 2 == 0
         # In un ambiente rumoroso meglio scartare che accumulare ritardo.
-        if not valid or not phrases or self._pending >= MAX_PENDING:
+        if not self._valid(pcm) or not phrases or self._pending >= MAX_PENDING:
             return None
         self._pending += 1
         try:
-            text = await asyncio.get_running_loop().run_in_executor(self._pool, self._transcribe, pcm, phrases)
+            text = await self._run(pcm, phrases)
         finally:
             self._pending -= 1
-        return match_wake(text, phrases)
+        found = match_wake(text, phrases)
+        if found and self._command_model and (len(text.split()) > len(found[0].split()) or len(pcm) > LONG_SEGMENT):
+            better = match_wake(await self._run(pcm, phrases, accurate=True), phrases)
+            if better:
+                return found[0], better[1]
+        return found
+
+    async def dictate(self, pcm: bytes, phrases: list[str]) -> str:
+        """Trascrive la frase detta subito dopo il nome, quando il browser non era ancora in ascolto. «» se non è un comando."""
+        if not self._valid(pcm):
+            return ""
+        text = await self._run(pcm, phrases, accurate=True)
+        found = match_wake(text, phrases)  # il nome ripetuto non fa parte del comando
+        return found[1] if found else _command(text.split())
 
     def close(self):
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._command_pool.shutdown(wait=False, cancel_futures=True)

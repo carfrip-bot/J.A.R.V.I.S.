@@ -60,6 +60,7 @@ class State:
         self.voice_status = "loading"
         self.turn_task: asyncio.Task | None = None
         self.wake = WakeDetector()
+        self.latest_speech: dict[web.WebSocketResponse, bytes] = {}  # l'ultimo spezzone ricevuto da ogni finestra
         self.tasks: set[asyncio.Task] = set()
         self.exit_with_window = False
 
@@ -97,20 +98,41 @@ class State:
 
     async def load_wake(self):
         """Carica il modello della wake-word solo se la funzione è attiva."""
-        if self.settings["wake_enabled"] and self.wake.status != "ready":
+        if not self.settings["wake_enabled"]:
+            return
+        if self.wake.status != "ready":
             await self.wake.load()
             await self.broadcast(self.info())
+        if self.wake.status == "ready":
+            self.wake.load_command()
 
     async def hear(self, ws, pcm: bytes):
         if not self.settings["wake_enabled"] or self.wake.status != "ready":
             return
+        phrases = parse_phrases(self.settings["wake_phrases"])
         try:
-            found = await self.wake.detect(pcm, parse_phrases(self.settings["wake_phrases"]))
+            found = await self.wake.detect(pcm, phrases)
+            if found is None:
+                return
+            phrase, command = found
+            follow_up = self.latest_speech.get(ws, pcm)
+            # Solo il nome, ma intanto è arrivata un'altra frase: il comando è stato detto prima che il browser ascoltasse.
+            if not command and follow_up is not pcm:
+                command = await self.wake.dictate(follow_up, phrases)
         except Exception as exc:
             print(f"[wake] {exc}")
             return
-        if found:
-            await send(ws, {"type": "wake", "phrase": found[0], "command": found[1]})
+        await send(ws, {"type": "wake", "phrase": phrase, "command": command})
+
+    async def dictate(self, ws, pcm: bytes):
+        """La frase che la pagina stava già registrando quando ha saputo di essere stata chiamata. Risponde sempre."""
+        command = ""
+        if self.settings["wake_enabled"] and self.wake.status == "ready":
+            try:
+                command = await self.wake.dictate(pcm, parse_phrases(self.settings["wake_phrases"]))
+            except Exception as exc:
+                print(f"[wake] {exc}")
+        await send(ws, {"type": "heard", "command": command})
 
     async def broadcast(self, message: dict):
         for ws in list(self.clients):
@@ -264,10 +286,16 @@ async def websocket(request: web.Request):
     await send(ws, state.info())
     shown = [{"role": m["role"], "content": m.get("private", m["content"])} for m in state.history]
     await send(ws, {"type": "history", "messages": shown})
+    dictating = False  # il prossimo spezzone è un comando da trascrivere, non da controllare per la wake-word
     try:
         async for message in ws:
-            if message.type == WSMsgType.BINARY:  # spezzone di parlato per la wake-word
-                state.spawn(state.hear(ws, message.data))
+            if message.type == WSMsgType.BINARY:  # spezzone di parlato
+                if dictating:
+                    dictating = False
+                    state.spawn(state.dictate(ws, message.data))
+                else:
+                    state.latest_speech[ws] = message.data
+                    state.spawn(state.hear(ws, message.data))
                 continue
             if message.type != WSMsgType.TEXT:
                 continue
@@ -277,7 +305,9 @@ async def websocket(request: web.Request):
                 text = str(data.get("text", "")).strip()[:4000]
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-            if kind == "prompt" and text:
+            if kind == "dictate":
+                dictating = True
+            elif kind == "prompt" and text:
                 await state.cancel_turn()
                 state.turn_task = asyncio.create_task(run_turn(state, ws, turn, text, bool(data.get("voice", True))))
             elif kind == "say" and text:
@@ -291,6 +321,7 @@ async def websocket(request: web.Request):
                 await send(ws, {"type": "history", "messages": []})
     finally:
         state.clients.discard(ws)
+        state.latest_speech.pop(ws, None)
     return ws
 
 

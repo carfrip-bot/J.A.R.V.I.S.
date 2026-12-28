@@ -92,7 +92,7 @@ Write-Host "Installazione completata. Python:"
 $Model = Join-Path $Root "models\it_IT-paola-medium.onnx"
 $NeedPiperModel = -not ((Test-Path $Model) -and (Test-Path "$Model.json"))
 $PiperLabel = if ($NeedPiperModel) { "Piper Paola 63 MB (se manca)" } else { "Piper Paola e Serena già incluse" }
-$SpeechModels = Read-Host "Scarico ora i modelli locali mancanti? Supertonic circa 400 MB + Whisper base circa 145 MB; $PiperLabel"
+$SpeechModels = Read-Host "Scarico ora i modelli locali mancanti? Supertonic circa 400 MB + Whisper base e small circa 625 MB; $PiperLabel"
 if ($SpeechModels -match "^(s|si|sì|y|yes)$") {
     if ($NeedPiperModel) {
         & $VenvPython -m piper.download_voices --download-dir (Join-Path $Root "models") it_IT-paola-medium

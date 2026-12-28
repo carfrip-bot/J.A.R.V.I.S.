@@ -10,4 +10,7 @@ TTS(auto_download=True)
 print("Scarico/carico Whisper base (circa 145 MB)...", flush=True)
 WhisperModel("base", device="cpu", compute_type="int8")
 
+print("Scarico/carico Whisper small (circa 480 MB)...", flush=True)
+WhisperModel("small", device="cpu", compute_type="int8")
+
 print("Modelli locali voce e riconoscimento pronti.", flush=True)

@@ -14,6 +14,7 @@ export class Segmenter {
   constructor(onSegment) {
     this.onSegment = onSegment;
     this.floor = 0.004;
+    this.capture = null; // se impostata, riceve la prossima frase al posto di onSegment (null se era solo rumore)
     this.reset();
   }
 
@@ -48,8 +49,12 @@ export class Segmenter {
     const tooLong = this.frames.length >= MAX_FRAMES;
     if (this.quiet >= END_FRAMES || tooLong) {
       if (tooLong) this.floor = rms; // rumore continuo: alza la soglia
-      if (this.voiced >= MIN_VOICED) this.onSegment(toPcm(this.frames));
+      const pcm = this.voiced >= MIN_VOICED ? toPcm(this.frames) : null;
+      const capture = this.capture;
+      this.capture = null;
       this.reset();
+      if (capture) capture(pcm);
+      else if (pcm) this.onSegment(pcm);
     }
   }
 }
@@ -114,8 +119,18 @@ export class WakeMic {
     if (ctx.state === "suspended") this.onBlocked();
   }
 
+  get speaking() {
+    return this.segmenter.speaking;
+  }
+
+  // La frase in corso va a "callback"; con null si rinuncia.
+  capture(callback) {
+    this.segmenter.capture = callback;
+  }
+
   stop() {
     this.wanted = false;
+    this.capture(null);
     this.session?.stream.getTracks().forEach((t) => t.stop());
     this.session?.ctx.close();
     this.session = null;

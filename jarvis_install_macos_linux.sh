@@ -144,7 +144,7 @@ else
   NEED_PIPER=1
   PIPER_LABEL="Piper Paola circa 63 MB (se manca)"
 fi
-read -r -p "Scarico ora i modelli locali mancanti? Supertonic circa 400 MB + Whisper base circa 145 MB; $PIPER_LABEL (S/N) " answer
+read -r -p "Scarico ora i modelli locali mancanti? Supertonic circa 400 MB + Whisper base e small circa 625 MB; $PIPER_LABEL (S/N) " answer
 if [[ "$answer" =~ ^([sS]|[sS][iI]|[yY]|[yY][eE][sS])$ ]]; then
   if (( NEED_PIPER )); then
     "$VENV/bin/python" -m piper.download_voices --download-dir "$ROOT/models" it_IT-paola-medium

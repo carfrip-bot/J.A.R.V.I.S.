@@ -19,7 +19,7 @@ Avvialo dalla cartella del progetto:
 - **Windows:** doppio clic su `jarvis_install_win.bat` (oppure `install_windows.ps1` da PowerShell).
 - **macOS / Linux:** `bash jarvis_install_macos_linux.sh`.
 
-Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 545 MB). Poi l'installer chiede chi deve capire le richieste su
+Puoi scegliere se pre-scaricare Supertonic e Whisper (circa 1 GB). Poi l'installer chiede chi deve capire le richieste su
 [calendario e posta](#posta-e-calendario):
 
 1. **Modello offline** (Ollama con Gemma 4 E4B, 6,6–9,5 GB): i dati non vanno a modelli cloud. Fa anche da ripiego per la
@@ -86,12 +86,14 @@ Una chiave rifiutata (401/403) sospende Cartesia finché non la cambi o premi «
 ## Wake-word
 
 È attiva di default (si può spegnere da Impostazioni). Le frasi sono libere, separate da virgola; il valore iniziale è
-`ciao jarvis, svegliati jarvis`. Si può dire il comando nello stesso fiato: «ciao Jarvis, che ore sono?».
+`ciao jarvis, svegliati jarvis`. Si può dire il comando nello stesso fiato: «ciao Jarvis, che ore sono?», anche di una parola sola
+(«ciao Jarvis, buonanotte»).
 Dopo l'attivazione, a ogni risposta si torna in ascolto senza ripetere la frase; dopo qualche secondo
 di silenzio (o con `Esc`) si torna ad aspettare la wake-word.
 
-Il riconoscimento è locale (faster-whisper `base`, circa 145 MB scaricati al primo avvio di JARVIS): il browser invia al
-server solo gli spezzoni in cui sente parlare. La wake-word è sospesa mentre l'assistente parla.
+Il riconoscimento è locale (faster-whisper): `base` (circa 145 MB) riconosce il nome, `small` (circa 480 MB) ritrascrive quello che
+viene detto insieme al nome o subito dopo, prima che il browser sia in ascolto. Si scaricano al primo avvio di JARVIS; finché `small`
+non è pronto si usa `base`. Il browser invia al server solo gli spezzoni in cui sente parlare. La wake-word è sospesa mentre l'assistente parla.
 La finestra deve restare aperta; dopo l'avvio può servire un clic perché il browser abiliti l'audio.
 
 

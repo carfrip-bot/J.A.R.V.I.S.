@@ -26,6 +26,7 @@ const app = {
   bubble: null,
   voice: true,
   loop: false,
+  dictating: false, // la frase detta subito dopo il nome la sta trascrivendo il server
   netHistory: [],
 };
 
@@ -166,6 +167,8 @@ function send(payload) {
 }
 
 function silence() {
+  wakeMic.capture(null);
+  app.dictating = false;
   player.stop();
   listener.cancel();
   app.generating = false;
@@ -221,6 +224,8 @@ function startListening() {
     return;
   }
   player.unlock();
+  wakeMic.capture(null);
+  app.dictating = false;
   if (app.generating || player.busy) {
     silence();
     send({ type: "stop" });
@@ -245,6 +250,19 @@ const wakeMic = new WakeMic({
   onBlocked: () => caption("Clicchi una volta per attivare la wake-word."),
   onError: (message) => reportError(message),
 });
+
+function captureCommand() {
+  app.dictating = true;
+  setState("listening");
+  caption("Parli pure, Signore…");
+  wakeMic.capture((pcm) => {
+    player.chime();
+    if (pcm && send({ type: "dictate" })) {
+      app.socket.send(pcm);
+      setState("thinking");
+    } else startListening();
+  });
+}
 
 function updateWake(data) {
   const status = data.wake_status;
@@ -325,14 +343,23 @@ const handlers = {
   },
 
   wake(data) {
-    if (!wakeMic.canListen()) return;
-    player.chime();
+    if (!wakeMic.canListen() || app.dictating) return;
     log("wake-word");
     // Da qui la conversazione prosegue senza ripetere la frase; un silenzio la chiude.
     app.loop = true;
     $('[data-action="loop"]').setAttribute("aria-pressed", "true");
-    if (data.command) submit(data.command); // frase e comando detti tutti d'un fiato
+    // Si sta già dicendo il comando: il riconoscimento del browser ne perderebbe l'inizio, quindi si finisce di registrarlo qui.
+    if (!data.command && wakeMic.speaking) return captureCommand();
+    player.chime();
+    if (data.command) submit(data.command); // il comando è già arrivato insieme al nome o subito dopo
     else setTimeout(startListening, 220);
+  },
+
+  heard(data) {
+    if (!app.dictating) return; // nel frattempo si è premuto stop o si è scritto
+    app.dictating = false;
+    if (data.command) submit(data.command);
+    else startListening();
   },
 
   history({ messages }) {
