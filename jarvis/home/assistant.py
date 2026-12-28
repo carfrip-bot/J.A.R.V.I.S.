@@ -74,8 +74,11 @@ def toolbox(catalog, rules: str, startable: set) -> dict:
         if lights:
             where = "né dove"
             if by_target.get(match("accendi le luci del soggiorno", rules)) == lights:
-                where = "oppure chiede luce in soggiorno (sala, salotto)"
+                where = "né dove, oppure in soggiorno (sala, salotto)"
             context += f"- Se chiede di accendere delle luci, o più luce, senza dire quali {where}, avvia la routine «{lights}».\n"
+            # scritto anche accanto alla routine: i modelli più piccoli la scelgono solo così
+            spoken = [f"{line}. Usala, invece di comanda_casa, per ogni richiesta di luce senza una lampada precisa {where}"
+                      if line.startswith(f"- {lights}:") else line for line in spoken]
         context += "Routine:\n" + "\n".join(spoken) + "\n"
     context += "Dispositivi (codice: nome, stanza, tipo, stato):\n" + "\n".join(lines) + "\n"
     return {"tools": tools, "names": {t["function"]["name"] for t in tools}, "context": context,
