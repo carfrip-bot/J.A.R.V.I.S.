@@ -622,7 +622,7 @@ async function openSettings() {
   form.web_search_enabled.checked = s.web_search_enabled;
   form.mail_vip.value = s.mail_vip;
   form.home_enabled.checked = s.home_enabled;
-  for (const name of ["home_url", "home_sensitive", "home_exclude"]) form[name].value = s[name];
+  for (const name of ["home_url", "home_sensitive", "home_exclude", "home_routines"]) form[name].value = s[name];
   setText("home-status", "");
   setText("account-status", "");
   loadAccounts().catch((e) => setText("account-status", `Account non disponibili: ${e.message}`));
@@ -654,6 +654,7 @@ async function saveSettings() {
     home_url: form.home_url.value,
     home_sensitive: form.home_sensitive.value,
     home_exclude: form.home_exclude.value,
+    home_routines: form.home_routines.value,
   };
   for (const name of VOICE_ENGINES) {
     if (form[`voice_${name}`].value) patch[`${name}_voice`] = form[`voice_${name}`].value;

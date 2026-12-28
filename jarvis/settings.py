@@ -31,7 +31,19 @@ DEFAULTS = {
     "home_enabled": False,  # domotica a voce tramite Home Assistant
     "home_url": "",  # es. http://homeassistant.local:8123
     "home_sensitive": "confirm",  # cancelli, garage e serrature: «confirm» chiede conferma a voce, «block» li disattiva
-    "home_exclude": "",  # dispositivi che JARVIS non deve toccare: nomi o entity_id separati da virgola
+    # dispositivi che JARVIS non deve toccare: nomi o entity_id separati da virgola. Di partenza: le memorie di stato di TV e
+    # soundbar (cambiarle non invia alcun segnale), lettori comandati solo dagli script, prese del PC e del mobile TV.
+    "home_exclude": (
+        "input_boolean.tv_accesa, input_boolean.soundbar_accesa, media_player.soggiorno_lg_soundbar, "
+        "media_player.soggiorno_renderer_tv, switch.studio_pc_presa, switch.1000a53abc_power"
+    ),
+    # frasi chiave: «frase, altra frase = script.nome; …». Valgono solo se lo script esiste in Home Assistant.
+    "home_routines": (
+        "buonanotte = script.buonanotte; "
+        "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
+        "accendi la tv = script.tv_accendi; spegni la tv = script.tv_spegni; "
+        "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni"
+    ),
     "groq_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
@@ -150,6 +162,8 @@ class Settings:
                 value = value[:200]
             if name in ("mail_vip", "home_exclude"):
                 value = value[:500]
+            if name == "home_routines":
+                value = value[:2000]
             if name == "home_url":
                 value = value[:200]
             if name == "mail_days":

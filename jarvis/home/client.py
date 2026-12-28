@@ -39,6 +39,11 @@ def entities_from_states(states: list[dict], areas: dict[str, str]) -> list[Enti
             continue
         attributes = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
         name = str(attributes.get("friendly_name") or "").strip() or entity_id.split(".", 1)[1].replace("_", " ")
+        words = name.split()
+        half = len(words) // 2
+        # Tuya ed eWeLink ripetono spesso il nome («Lampada Lampada»): si dice una volta sola.
+        if half and len(words) == 2 * half and [w.lower() for w in words[:half]] == [w.lower() for w in words[half:]]:
+            name = " ".join(words[:half])
         found.append(Entity(entity_id, name, areas.get(entity_id, ""), str(item.get("state", "")), attributes))
     return found
 

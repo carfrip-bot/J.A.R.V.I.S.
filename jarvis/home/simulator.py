@@ -286,6 +286,9 @@ class HomeSimulator:
         entity["state"] = "locked" if service == "lock" else "unlocked"
         return None
 
+    def _do_script(self, entity, service, data):
+        return None if service == "turn_on" else f"Service script.{service} not found."
+
     def _do_scene(self, entity, service, data):
         if service != "turn_on":
             return f"Service scene.{service} not found."

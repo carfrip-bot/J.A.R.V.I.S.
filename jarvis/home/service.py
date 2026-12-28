@@ -8,6 +8,7 @@ from ..agenda.http import Http
 from .client import HomeClient, entities_from_states
 from .language import KIND_OF, STOP, TIMED, Surface, addressed_elsewhere, content_tokens, norm, parse, stem
 from .models import CONTROL_DOMAINS, Action, Entity, HomeError, classify
+from .routines import match as match_routine
 from .resolver import Ask, Catalog, Plan, Refuse, check, parse_excluded, resolve
 from .resolver import plan as make_plan
 from .speech import NOUN_PLURAL, describe, join_names, matches_query, number, participle, plural_participle
@@ -158,6 +159,11 @@ class HomeService:
             handled = await self._handle_confirm(text, history, waiting)
             if handled is not None:
                 return self._emit(handled)
+        routine = match_routine(prompt, self.settings["home_routines"])
+        if routine is not None:
+            lines = await self._run_routine(routine)
+            if lines is not None:
+                return self._emit(lines)
         if addressed_elsewhere(prompt):
             self._choice = None
             return None
@@ -174,6 +180,21 @@ class HomeService:
                 return None
         lines = await self._run_surfaces(surfaces)
         return self._emit(lines) if lines else None
+
+    async def _run_routine(self, entity_id: str) -> list[str] | None:
+        """Avvia lo script o la scena di una frase chiave. None se in questa casa non esiste: la frase segue la strada normale."""
+        try:
+            client = self.client()
+            state = await client.state(entity_id)
+            if state is None:
+                return None
+            self._choice = self._confirm = self._last = None
+            await client.call(entity_id.split(".", 1)[0], "turn_on", {"entity_id": entity_id})
+        except HomeError as exc:
+            return [str(exc)]
+        name = str((state.get("attributes") or {}).get("friendly_name") or entity_id)
+        # Che cosa lo script abbia fatto davvero non si può controllare (infrarossi): si dice solo che è partito.
+        return [f"Ho avviato «{name}»."]
 
     def _followup(self, text: str):
         """«E in camera?» subito dopo un comando o una domanda: stesso verbo e stesso tipo, altra stanza o altro nome."""
