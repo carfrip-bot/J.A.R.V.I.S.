@@ -1,10 +1,11 @@
 """Frasi chiave che avviano script («buonanotte», «vediamo un film»). Esegui con: python -m unittest discover -s tests"""
 
+import json
 import unittest
 
 from jarvis.home.routines import match
 from jarvis.home.simulator import HomeSimulator, _state
-from jarvis.settings import DEFAULTS
+from jarvis.settings import DEFAULTS, Settings
 from test_home_service import HomeCase
 
 RULES = DEFAULTS["home_routines"]
@@ -22,7 +23,8 @@ class MatchTests(unittest.TestCase):
     def test_key_phrases(self):
         for phrase, script in [
             ("Buonanotte", "buonanotte"), ("buona notte Jarvis", "buonanotte"), ("Jarvis, vediamo un film!", "cinema"),
-            ("accendi la televisione", "tv_accendi"), ("puoi spegnere la tv?", "tv_spegni"), ("spegni la TV in soggiorno", "tv_spegni"),
+            ("accendi la televisione", "tv_accendi+script.soundbar_accendi"), ("puoi spegnere la tv?", "tv_spegni"),
+            ("spegni la TV in soggiorno", "tv_spegni"),
         ]:
             self.assertEqual(match(phrase, RULES), f"script.{script}", phrase)
 
@@ -51,3 +53,60 @@ class RoutineTests(HomeCase):
         sim.entities["switch.x"] = _state("switch.x", "off", friendly_name="Lampada studio Lampada studio")
         talk = self.build(sim)
         self.assertEqual(await talk.say("accendi la lampada studio"), ["Lampada studio accesa."])
+
+
+SCENES = {"scene.soggiorno_luce_ambiente_cena": "Luce Ambiente Cena", "scene.cucina_luce_ambiente_cucina": "Luce Ambiente Cucina",
+          "scene.soggiorno_luci_normali_sala": "Luci Normali Sala"}
+
+
+def scenes_house():
+    sim = house()
+    for entity_id, name in SCENES.items():
+        sim.entities[entity_id] = _state(entity_id, "2026-12-01T20:00:00+00:00", friendly_name=name)
+    entity = _state("script.soundbar_accendi", "off", friendly_name="Soundbar accendi")
+    sim.entities["script.soundbar_accendi"] = entity
+    sim.entities["script.tv_accendi"] = _state("script.tv_accendi", "off", friendly_name="TV accendi")
+    return sim
+
+
+class HouseRulesTests(HomeCase):
+    async def started(self, phrase):
+        talk = self.build(scenes_house())
+        reply = await talk.say(phrase)
+        return reply, [data["entity_id"] for _, _, data in self.sim.calls]
+
+    async def test_tv_never_alone(self):
+        reply, calls = await self.started("accendi la tv")
+        self.assertEqual(calls, ["script.tv_accendi", "script.soundbar_accendi"])
+        self.assertEqual(reply, ["Ho avviato «TV accendi» e «Soundbar accendi»."])
+
+    async def test_dinner_and_kitchen(self):
+        for phrase in ("mangiamo", "È ora di cena!"):
+            self.assertEqual((await self.started(phrase))[1], ["scene.soggiorno_luce_ambiente_cena"], phrase)
+        for phrase in ("cucina", "accendi cucina", "accendi luce cucina", "accendi le luci della cucina", "accendi la luce in cucina"):
+            self.assertEqual((await self.started(phrase))[1], ["scene.cucina_luce_ambiente_cucina"], phrase)
+
+    async def test_some_lights_means_the_normal_scene(self):
+        for phrase in ("luci", "accendi le luci", "puoi accendere le luci per favore", "accendimi le lampade",
+                       "accendi un po' di luci", "accendi qualche luce"):
+            self.assertEqual((await self.started(phrase))[1], ["scene.soggiorno_luci_normali_sala"], phrase)
+
+    async def test_named_lights_stay_normal(self):
+        for phrase in ("accendi tutte le luci", "accendi le luci del soggiorno", "accendi le luci in camera", "spegni le luci",
+                       "spegni la luce della cucina"):
+            calls = (await self.started(phrase))[1]
+            self.assertFalse([c for c in calls if "scene." in str(c)], phrase)
+            self.assertTrue(calls, phrase)
+
+    async def test_an_answer_to_a_question_is_not_a_key_phrase(self):
+        talk = self.build(scenes_house())
+        self.assertIn("?", (await talk.say("accendi la luce"))[0])
+        await talk.say("cucina")
+        self.assertEqual([c for c in self.sim.calls if c[0] == "scene"], [])
+
+    def test_old_saved_default_is_upgraded(self):
+        from jarvis.settings import OLD_DEFAULTS
+        self.build()
+        self.settings.path.write_text(json.dumps({"home_routines": OLD_DEFAULTS["home_routines"][0]}), encoding="utf-8")
+        upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
+        self.assertEqual(upgraded["home_routines"], DEFAULTS["home_routines"])

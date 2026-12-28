@@ -37,12 +37,15 @@ DEFAULTS = {
         "input_boolean.tv_accesa, input_boolean.soundbar_accesa, media_player.soggiorno_lg_soundbar, "
         "media_player.soggiorno_renderer_tv, switch.studio_pc_presa, switch.1000a53abc_power"
     ),
-    # frasi chiave: «frase, altra frase = script.nome; …». Valgono solo se lo script esiste in Home Assistant.
+    # frasi chiave: «frase, altra frase = script.nome; …». Valgono solo se lo script o la scena esiste in Home Assistant.
     "home_routines": (
         "buonanotte = script.buonanotte; "
         "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
-        "accendi la tv = script.tv_accendi; spegni la tv = script.tv_spegni; "
-        "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni"
+        "accendi la tv = script.tv_accendi + script.soundbar_accendi; spegni la tv = script.tv_spegni; "
+        "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni; "
+        "mangiamo, è ora di cena = scene.soggiorno_luce_ambiente_cena; "
+        "cucina, accendi cucina, accendi luce cucina, accendi luci cucina = scene.cucina_luce_ambiente_cucina; "
+        "luci, accendi le luci = scene.soggiorno_luci_normali_sala"
     ),
     "groq_api_key": "",
     "gemini_api_key": "",
@@ -50,6 +53,15 @@ DEFAULTS = {
     "cartesia_admin_key": "",
     "tavily_api_key": "",
     "home_token": "",
+}
+# Valori predefiniti di versioni precedenti: il file li salva per intero, quindi chi non li ha modificati passa a quelli nuovi.
+OLD_DEFAULTS = {
+    "home_routines": (
+        "buonanotte = script.buonanotte; "
+        "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
+        "accendi la tv = script.tv_accendi; spegni la tv = script.tv_spegni; "
+        "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni",
+    ),
 }
 SECRETS = {
     "groq_api_key": "GROQ_API_KEY",
@@ -100,6 +112,9 @@ class Settings:
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
                 self.data.update({k: v for k, v in stored.items() if k in DEFAULTS})
+                for name, old in OLD_DEFAULTS.items():
+                    if self.data[name] in old:
+                        self.data[name] = DEFAULTS[name]
                 if self.data["provider"] not in CHOICES["provider"]:  # es. file della versione con xAI
                     self.data["provider"] = DEFAULTS["provider"]
             except (OSError, ValueError, AttributeError):

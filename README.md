@@ -250,7 +250,9 @@ del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa
 - «Spegni tutto» spegne solo le luci. Allarme, automazioni e telecamere non si comandano (l'allarme si può solo leggere).
 - **Frasi chiave**: uno script o una scena partono anche con una frase tua («buonanotte», «vediamo un film», «accendi la tv»). L'elenco è
   in Impostazioni → Domotica, nel formato `frase, altra frase = script.nome; …`. La frase deve essere detta per intero; se lo script non
-  esiste in Home Assistant non succede nulla. JARVIS dice che lo ha avviato, non che i dispositivi hanno risposto.
+  esiste in Home Assistant non succede nulla. JARVIS dice che lo ha avviato, non che i dispositivi hanno risposto. Con
+  `script.a + script.b` una frase ne avvia due. La frase `accendi le luci` vale per ogni richiesta di accendere «delle luci» senza dire
+  quali («puoi accendere le luci?», «accendi qualche luce»); «tutte le luci» continua ad accenderle tutte.
 - Nelle impostazioni si elencano i dispositivi da non toccare mai (nomi o `entity_id`).
 - Il contenuto dei comandi non va ai modelli cloud nei turni successivi, come per agenda e posta, e al modello viene detto di non
   raccontare mai di aver acceso o spento qualcosa.

@@ -29,6 +29,9 @@ _CHOOSING = {stem(word) for word in "direi dico intendo intendevo scelgo prendi 
 _ASKING = re.compile(r"\b(?:qual\w*|quant\w*|cosa|come|perche|chi|dove)\b")  # «qual è la prima?» domanda, non sceglie
 _FOLLOWUP = re.compile(r"^(?:e|anche|pure|poi|ora|adesso)\b")
 STATUS_LIMIT = 12
+LIGHTS_PHRASE = "accendi le luci"  # la frase chiave che vale per ogni richiesta di accendere «delle luci», senza dire quali
+_SOME = {"po", "qualch"}  # «un po' di luci», «qualche luce»
+_EVERY = re.compile(r"\b(?:tutt\w+|ogni)\b")  # «tutte le luci» le vuole tutte: resta un comando normale
 
 
 async def _stream(lines):
@@ -161,6 +164,11 @@ class HomeService:
                 return self._emit(handled)
         routine = match_routine(prompt, self.settings["home_routines"])
         if routine is not None:
+            # «cucina» subito dopo «in quale stanza?» è la risposta alla domanda, non la frase chiave.
+            if self._choice is not None and parse(prompt) is None:
+                handled = await self._handle_choice(text, history)
+                if handled is not None:
+                    return self._emit(handled)
             lines = await self._run_routine(routine)
             if lines is not None:
                 return self._emit(lines)
@@ -181,20 +189,35 @@ class HomeService:
         lines = await self._run_surfaces(surfaces)
         return self._emit(lines) if lines else None
 
-    async def _run_routine(self, entity_id: str) -> list[str] | None:
-        """Avvia lo script o la scena di una frase chiave. None se in questa casa non esiste: la frase segue la strada normale."""
+    async def _run_routine(self, targets: str) -> list[str] | None:
+        """Avvia gli script e le scene di una frase chiave. None se in questa casa non esistono: la frase segue la strada normale."""
         try:
             client = self.client()
-            state = await client.state(entity_id)
-            if state is None:
+            found = [(t, state) for t in targets.split("+") if (state := await client.state(t)) is not None]
+            if not found:
                 return None
             self._choice = self._confirm = self._last = None
-            await client.call(entity_id.split(".", 1)[0], "turn_on", {"entity_id": entity_id})
+            for index, (entity_id, _) in enumerate(found):
+                if index:
+                    await self.sleep(1)  # due segnali infrarossi dallo stesso emettitore vanno distanziati
+                await client.call(entity_id.split(".", 1)[0], "turn_on", {"entity_id": entity_id})
         except HomeError as exc:
             return [str(exc)]
-        name = str((state.get("attributes") or {}).get("friendly_name") or entity_id)
-        # Che cosa lo script abbia fatto davvero non si può controllare (infrarossi): si dice solo che è partito.
-        return [f"Ho avviato «{name}»."]
+        names = {"script": [], "scene": []}
+        for entity_id, state in found:
+            name = str((state.get("attributes") or {}).get("friendly_name") or entity_id)
+            names[entity_id.split(".", 1)[0]].append(f"«{name}»")
+        # Che cosa uno script abbia fatto davvero non si può controllare (infrarossi): si dice solo che è partito.
+        lines = [f"Ho avviato {join_names(names['script'])}."] if names["script"] else []
+        return lines + [f"Scena {name} attivata." for name in names["scene"]]
+
+    @staticmethod
+    def _some_lights_on(surface: Surface) -> bool:
+        """«Accendi le luci»: più luci, senza dire quali né di quale stanza, e senza un valore di luminosità."""
+        names = {item[1] for group in surface.groups for item in group if item[0] == "name"}
+        several = surface.plural or bool(names & _SOME)
+        return (surface.verb == "on" and surface.kinds == {"light"} and several and surface.value is None
+                and not names - _SOME and not _EVERY.search(surface.text))
 
     def _followup(self, text: str):
         """«E in camera?» subito dopo un comando o una domanda: stesso verbo e stesso tipo, altra stanza o altro nome."""
@@ -307,6 +330,13 @@ class HomeService:
                     lines.append("Non so ancora programmare i comandi per più tardi: dimmelo quando vuoi che lo faccia.")
                     claimed = True
                 continue
+            if self._some_lights_on(surface):
+                chosen = match_routine(LIGHTS_PHRASE, self.settings["home_routines"])
+                ran = await self._run_routine(chosen) if chosen else None
+                if ran is not None:
+                    lines.extend(ran)
+                    claimed = True
+                    continue
             if not hard and self._cache is not None and not self._names_something(surface):
                 continue  # «spegni il computer»: nessun dispositivo di casa si chiama così, niente richieste a Home Assistant
             try:
