@@ -226,6 +226,14 @@ class HomeChosenByTheModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, self.last)
         self.assertEqual(self.sim.calls, [])
 
+    def test_optional_fields_of_the_tools_accept_null(self):
+        from jarvis.home import assistant
+        self.make({})
+        catalog = asyncio.run(self.state.home._catalog())
+        tools = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in assistant.toolbox(catalog, "", set())["tools"]}
+        self.assertIn("null", tools["comanda_casa"]["valore"]["type"])
+        self.assertIn(None, tools["stato_casa"]["filtro"]["enum"])
+
     async def test_without_the_model_the_words_still_work(self):
         self.make({})
 

@@ -48,7 +48,7 @@ DEFAULTS = {
         "accendi la tv = script.tv_accendi + script.soundbar_accendi; spegni la tv = script.tv_spegni; "
         "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni; "
         "luci calde, luci più calde, un po' di atmosfera, atmosfera, mangiamo, è ora di cena, luce ambiente cena = script.luce_ambiente_cena; "
-        "luce ambiente film = script.luce_ambiente_film; "
+        "luce ambiente film, luce viola, luce da film = script.luce_ambiente_film; "
         "cucina, accendi cucina, accendi luce cucina, accendi luci cucina = scene.cucina_luce_ambiente_cucina; "
         "luci, accendi le luci, accendi le luci del soggiorno, accendi le luci in sala, luci normali, luce soggiorno normale"
         " = script.luce_soggiorno_normale"

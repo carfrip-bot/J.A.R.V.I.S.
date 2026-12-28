@@ -59,11 +59,11 @@ def toolbox(catalog, rules: str, startable: set) -> dict:
         _tool("comanda_casa", "Comanda dispositivi di casa.", {
             "dispositivi": codes,
             "azione": {"type": "string", "enum": list(ACTIONS)},
-            "valore": {"type": "number", "description": "solo se serve: percentuale di luminosità o apertura, oppure gradi"},
+            "valore": {"type": ["number", "null"], "description": "solo se serve: percentuale di luminosità o apertura, oppure gradi"},
         }, ("dispositivi", "azione")),
         _tool("stato_casa", "Legge lo stato di dispositivi e sensori. Per domande generali («che cosa è acceso?») indica tutti "
               "i dispositivi di quel tipo, anche quelli che nell'elenco risultano spenti, e il filtro.", {
-            "dispositivi": codes, "filtro": {"type": "string", "enum": list(FILTERS)},
+            "dispositivi": codes, "filtro": {"type": ["string", "null"], "enum": [*FILTERS, None]},
         }, ("dispositivi",)),
         _tool("chiedi_chiarimento", "Fa una domanda breve all'utente, dandogli del lei.", {"domanda": {"type": "string"}}, ("domanda",)),
     ]
@@ -72,7 +72,10 @@ def toolbox(catalog, rules: str, startable: set) -> dict:
         tools.append(_tool("avvia_routine", "Avvia una routine di casa.", {"nome": {"type": "string", "enum": list(routines)}}, ("nome",)))
         lights = by_target.get(match("accendi le luci", rules))
         if lights:
-            context += f"- Se chiede di accendere delle luci senza dire quali né dove, avvia la routine «{lights}».\n"
+            where = "né dove"
+            if by_target.get(match("accendi le luci del soggiorno", rules)) == lights:
+                where = "oppure chiede luce in soggiorno (sala, salotto)"
+            context += f"- Se chiede di accendere delle luci, o più luce, senza dire quali {where}, avvia la routine «{lights}».\n"
         context += "Routine:\n" + "\n".join(spoken) + "\n"
     context += "Dispositivi (codice: nome, stanza, tipo, stato):\n" + "\n".join(lines) + "\n"
     return {"tools": tools, "names": {t["function"]["name"] for t in tools}, "context": context,
