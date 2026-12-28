@@ -17,7 +17,7 @@ from .home.models import HomeError
 from .home.service import HomeService
 from .agenda.service import AgendaService
 from .config import GEMINI_MODELS, GROQ_MODELS, HISTORY_LIMIT, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
-from .llm import LLMError, LLMRouter, installed_ollama_models
+from .llm import LLMError, LLMRouter, installed_ollama_models, transcribe_groq
 from .memory import MemoryStore
 from .settings import Settings
 from .speech_text import SentenceChunker, clean_for_speech
@@ -59,7 +59,7 @@ class State:
         self.clients: set[web.WebSocketResponse] = set()
         self.voice_status = "loading"
         self.turn_task: asyncio.Task | None = None
-        self.wake = WakeDetector()
+        self.wake = WakeDetector(self.cloud_transcribe)
         self.latest_speech: dict[web.WebSocketResponse, bytes] = {}  # l'ultimo spezzone ricevuto da ogni finestra
         self.tasks: set[asyncio.Task] = set()
         self.exit_with_window = False
@@ -95,6 +95,17 @@ class State:
         task = asyncio.create_task(coroutine)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+
+    async def cloud_transcribe(self, pcm: bytes, hint: str) -> str | None:
+        """Comando trascritto da Groq, solo con i modelli cloud. None: se ne occupa il PC."""
+        key = self.settings.secret("groq_api_key")
+        if self.settings["provider"] == "ollama" or not key:
+            return None
+        try:
+            return await transcribe_groq(key, pcm, hint)
+        except LLMError as exc:
+            print(f"[wake] trascrizione sul PC: {exc}")
+            return None
 
     async def load_wake(self):
         """Carica il modello della wake-word solo se la funzione è attiva."""

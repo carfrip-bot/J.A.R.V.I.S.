@@ -101,6 +101,48 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [{"type": "wake", "phrase": "ciao jarvis", "command": "accendi la tv"}])
 
 
+class CloudTests(unittest.IsolatedAsyncioTestCase):
+    def make(self, fast, answer):
+        sent = []
+
+        async def remote(pcm, hint):
+            sent.append(pcm)
+            return answer
+
+        wake = Fake(fast, "ciao jarvis dal pc")
+        wake.remote = remote
+        self.addCleanup(wake.close)
+        return wake, sent
+
+    async def test_only_a_recognised_call_with_something_more_leaves_the_pc(self):
+        for heard in ("che bella giornata oggi", "ciao jarvis"):
+            wake, sent = self.make(heard, "")
+            await wake.detect(SHORT, PHRASES)
+            self.assertEqual(sent, [], heard)
+        wake, sent = self.make("ciao jarvis spendi la luna", "Ciao Jarvis, spegni la luce.")
+        self.assertEqual(await wake.detect(SHORT, PHRASES), ("ciao jarvis", "spegni la luce."))
+        self.assertEqual(len(sent), 1)
+
+    async def test_the_pc_takes_over_when_the_cloud_is_unavailable(self):
+        wake, _ = self.make("ciao jarvis spendi la luna", None)
+        self.assertEqual(await wake.detect(SHORT, PHRASES), ("ciao jarvis", "dal pc"))
+
+    async def test_the_hint_repeated_back_is_not_a_command(self):
+        wake, _ = self.make("", "Jarvis, accendi, spegni, soundbar, TV, bajour.")
+        self.assertEqual(await wake.dictate(SHORT, PHRASES), "")
+
+    async def test_local_model_mode_sends_nothing(self):
+        state = types.SimpleNamespace(settings=Settings({"provider": "ollama"}))
+        with mock.patch.object(server, "transcribe_groq") as cloud:
+            self.assertIsNone(await server.State.cloud_transcribe(state, SHORT, "Jarvis"))
+        cloud.assert_not_called()
+
+
+class Settings(dict):
+    def secret(self, name):
+        return "chiave"
+
+
 class OverReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_the_segment_after_the_marker_needs_the_whole_phrase(self):
         wake = Fake("betty jarvis")

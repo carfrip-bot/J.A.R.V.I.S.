@@ -282,7 +282,9 @@ azzera, schermo intero.
 ## Privacy
 
 - Il server ascolta solo su `127.0.0.1` e rifiuta richieste da altri siti.
-- La wake-word è riconosciuta sul PC e l'audio non viene salvato.
+- La wake-word è riconosciuta sul PC e l'audio non viene salvato. Con i modelli cloud (Groq o Gemini) e una chiave Groq,
+  solo il comando detto insieme alla frase o subito dopo viene trascritto da Groq, più rapido e preciso; se non risponde
+  se ne occupa il PC. Con «Ollama» nessun audio della wake-word esce dal PC.
 - Il riconoscimento dei comandi è quello del browser: l'audio del microfono va ai server di Google (Chrome) o Microsoft (Edge).
 - Con Groq il testo e la memoria vanno a Groq, con Gemini a Google (solo se non c'è un modello cloud disponibile restano sul PC con Ollama);
   con Cartesia il testo da leggere va a Cartesia.

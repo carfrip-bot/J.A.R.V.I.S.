@@ -8,8 +8,10 @@ Ogni modello usa sempre la propria impostazione: ripiegare non cambia nulla di c
 
 import asyncio
 import contextlib
+import io
 import json
 import time
+import wave
 
 import aiohttp
 
@@ -260,6 +262,44 @@ async def _stream_groq_model(api_key: str, model: str, messages: list[dict], sys
                     return
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise LLMError(f"Impossibile raggiungere Groq: {exc}") from exc
+
+
+STT_MODEL = "whisper-large-v3-turbo"
+STT_TIMEOUT_S = 4  # oltre, fa prima il PC
+
+
+async def transcribe_groq(api_key: str, pcm: bytes, hint: str) -> str:
+    """Trascrive PCM16 mono a 16 kHz. `hint` sono parole suggerite al modello, come i nomi di casa."""
+    if time.monotonic() < _groq_busy_until.get(STT_MODEL, 0):
+        raise LLMError("Groq: trascrizione oltre quota", 429)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(pcm)
+    form = aiohttp.FormData({
+        "model": STT_MODEL, "language": "it", "prompt": hint, "temperature": "0", "response_format": "verbose_json",
+    })
+    form.add_field("file", buffer.getvalue(), filename="comando.wav", content_type="audio/wav")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=STT_TIMEOUT_S)) as session:
+            async with session.post(f"{GROQ_BASE}/audio/transcriptions", data=form,
+                                    headers={"Authorization": f"Bearer {api_key}"}) as response:
+                if response.status >= 400:
+                    error = LLMError(f"Groq HTTP {response.status}: {_error_text(await response.text())}",
+                                     response.status, response.headers.get("retry-after"))
+                    if error.status in BUSY_CODES:
+                        _groq_busy_until[STT_MODEL] = time.monotonic() + error.retry_after
+                    raise error
+                body = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+        raise LLMError(f"Impossibile raggiungere Groq: {exc!r}") from exc
+    segments = body.get("segments")
+    if segments is None:
+        return str(body.get("text", "")).strip()
+    return " ".join(str(s.get("text", "")).strip() for s in segments
+                    if s.get("no_speech_prob", 0) < 0.6 and s.get("avg_logprob", 0) > -1.2)
 
 
 # ---------------------------------------------------------------------------------------- catena

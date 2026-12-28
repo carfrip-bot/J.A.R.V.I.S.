@@ -1,6 +1,7 @@
 """Wake-word locale: whisper "base" trascrive i brevi spezzoni di parlato inviati dal browser.
 
-L'audio non lascia il PC. Le frasi sono libere: il confronto è sul testo, tollerante agli errori.
+La chiamata si riconosce solo sul PC. Con i modelli cloud, quello che è stato detto con il nome o subito dopo può
+essere trascritto dal servizio remoto (`remote`); tutto il resto non esce. Le frasi sono libere: il confronto è sul testo, tollerante agli errori.
 «base» basta per riconoscere il nome ma non per capire il resto: quello che viene detto dopo si ritrascrive con "small".
 """
 
@@ -98,8 +99,22 @@ def match_wake(transcript: str, phrases: list[str], anywhere: bool = True, name_
     return None
 
 
+def _hint(phrases: list[str], accurate: bool) -> str:
+    # Per riconoscere la chiamata si suggerisce solo il nome, non l'intera frase: così il rumore non la "inventa".
+    names = " ".join(dict.fromkeys(p.split()[-1].title() for p in phrases))
+    return f"{names}, {COMMAND_WORDS}" if accurate else names
+
+
+def _echoes(text: str, hint: str) -> bool:
+    """Su un rumore il modello può ripetere il suggerimento: non è un comando."""
+    words = _words(text)
+    return len(words) >= 3 and set(words) <= set(_words(hint))
+
+
 class WakeDetector:
-    def __init__(self):
+    def __init__(self, remote=None):
+        # `remote(pcm, suggerimento)`: trascrizione in cloud, oppure None se non va usata o non riesce.
+        self.remote = remote
         self._model = None
         self._command_model = None
         self._command_loading = False
@@ -146,20 +161,25 @@ class WakeDetector:
 
         self._load()
         audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
-        # Per riconoscere la chiamata si suggerisce solo il nome, non l'intera frase: così il rumore non la "inventa".
-        names = " ".join(dict.fromkeys(p.split()[-1].title() for p in phrases))
-        if accurate:
-            names = f"{names}, {COMMAND_WORDS}"
         model = (self._command_model or self._model) if accurate else self._model
         segments, _ = model.transcribe(
             audio, language="it", beam_size=5 if accurate else 1, condition_on_previous_text=False,
-            without_timestamps=True, hotwords=names,
+            without_timestamps=True, hotwords=_hint(phrases, accurate),
         )
         return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6 and s.avg_logprob > -1.2)
 
     async def _run(self, pcm: bytes, phrases: list[str], accurate: bool = False) -> str:
         pool = self._command_pool if accurate else self._pool
         return await asyncio.get_running_loop().run_in_executor(pool, self._transcribe, pcm, phrases, accurate)
+
+    async def _precise(self, pcm: bytes, phrases: list[str]) -> str | None:
+        """La trascrizione migliore di un comando: in cloud se si può, altrimenti «small» sul PC, se c'è."""
+        if self.remote:
+            hint = _hint(phrases, True)
+            text = await self.remote(pcm, hint)
+            if text is not None:
+                return "" if _echoes(text, hint) else text
+        return await self._run(pcm, phrases, accurate=True) if self._command_model else None
 
     async def load(self):
         try:
@@ -183,8 +203,8 @@ class WakeDetector:
         finally:
             self._pending -= 1
         found = match_wake(text, phrases, name_alone=name_alone)
-        if found and self._command_model and (len(text.split()) > len(found[0].split()) or len(pcm) > LONG_SEGMENT):
-            better = match_wake(await self._run(pcm, phrases, accurate=True), phrases, name_alone=name_alone)
+        if found and (len(text.split()) > len(found[0].split()) or len(pcm) > LONG_SEGMENT):
+            better = match_wake(await self._precise(pcm, phrases) or "", phrases, name_alone=name_alone)
             if better:
                 return found[0], better[1]
         return found
@@ -193,7 +213,9 @@ class WakeDetector:
         """Trascrive la frase detta subito dopo il nome, quando il browser non era ancora in ascolto. «» se non è un comando."""
         if not self._valid(pcm):
             return ""
-        text = await self._run(pcm, phrases, accurate=True)
+        text = await self._precise(pcm, phrases)
+        if text is None:  # «small» non ancora pronto: si usa «base»
+            text = await self._run(pcm, phrases, accurate=True)
         found = match_wake(text, phrases, anywhere=False)  # il nome ripetuto all'inizio non fa parte del comando
         return found[1] if found else _command(text.split())
 
