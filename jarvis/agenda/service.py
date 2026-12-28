@@ -5,8 +5,6 @@ import time
 from datetime import datetime, time as clock_time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dateutil import tz as dateutil_tz
-
 from .accounts import KINDS
 from .briefing import render_calendar, render_mail
 from .http import Http
@@ -39,9 +37,7 @@ class AgendaService:
                 return ZoneInfo(name)
             except (ZoneInfoNotFoundError, ValueError, OSError):
                 pass
-        # Non datetime.now().astimezone(): darebbe lo scarto di oggi a tutte le date, sbagliando di un'ora oltre il cambio
-        # d'ora legale. Su Windows tzwinlocal regge anche le date prima del 1970 (ricorrenze vecchie come i compleanni).
-        return (getattr(dateutil_tz, "tzwinlocal", None) or dateutil_tz.tzlocal)()
+        return datetime.now().astimezone().tzinfo
 
     def now(self) -> datetime:
         return self.clock(self.tz())

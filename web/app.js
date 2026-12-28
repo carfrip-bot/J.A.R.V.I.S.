@@ -621,6 +621,9 @@ async function openSettings() {
   form.agenda_enabled.checked = s.agenda_enabled;
   form.web_search_enabled.checked = s.web_search_enabled;
   form.mail_vip.value = s.mail_vip;
+  form.home_enabled.checked = s.home_enabled;
+  for (const name of ["home_url", "home_sensitive", "home_exclude"]) form[name].value = s[name];
+  setText("home-status", "");
   setText("account-status", "");
   loadAccounts().catch((e) => setText("account-status", `Account non disponibili: ${e.message}`));
   form.speed_out.value = `${Number(s.speed).toFixed(2)}×`;
@@ -647,6 +650,10 @@ async function saveSettings() {
     web_search_enabled: form.web_search_enabled.checked,
     agenda_ai: form.agenda_ai.value,
     mail_vip: form.mail_vip.value,
+    home_enabled: form.home_enabled.checked,
+    home_url: form.home_url.value,
+    home_sensitive: form.home_sensitive.value,
+    home_exclude: form.home_exclude.value,
   };
   for (const name of VOICE_ENGINES) {
     if (form[`voice_${name}`].value) patch[`${name}_voice`] = form[`voice_${name}`].value;
@@ -654,7 +661,7 @@ async function saveSettings() {
   for (const name of PROVIDERS) {
     if (form[`model_${name}`].value.trim()) patch[`${name}_model`] = form[`model_${name}`].value.trim();
   }
-  for (const name of ["groq_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key", "tavily_api_key"]) {
+  for (const name of ["groq_api_key", "gemini_api_key", "cartesia_api_key", "cartesia_admin_key", "tavily_api_key", "home_token"]) {
     if (form[name].value.trim()) patch[name] = form[name].value.trim();
     form[name].value = "";
   }
@@ -846,6 +853,20 @@ $("#cartesia-resume").addEventListener("click", () => {
 form.speed.addEventListener("input", () => { form.speed_out.value = `${Number(form.speed.value).toFixed(2)}×`; });
 form.addEventListener("submit", (event) => {
   if (event.submitter?.value === "save") saveSettings().catch((e) => reportError(`Salvataggio fallito: ${e.message}`));
+});
+$("#home-test").addEventListener("click", async () => {
+  const box = $("#home-status");
+  box.className = "tiny";
+  setText("home-status", "Provo…");
+  try {
+    await saveSettings();
+    const result = await accountCall("/api/home/test", "POST");
+    box.className = result.ok ? "tiny" : "tiny bad";
+    setText("home-status", result.message);
+  } catch (error) {
+    box.className = "tiny bad";
+    setText("home-status", `Prova fallita: ${error.message}`);
+  }
 });
 $("#test-voice").addEventListener("click", async () => {
   player.unlock();

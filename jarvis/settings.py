@@ -28,11 +28,16 @@ DEFAULTS = {
     "mail_vip": "",  # mittenti sempre importanti: indirizzi, domini o nomi separati da virgola
     "mail_days": 7,  # le mail non lette più vecchie non si contano
     "timezone": "",  # vuoto = fuso del computer
+    "home_enabled": False,  # domotica a voce tramite Home Assistant
+    "home_url": "",  # es. http://homeassistant.local:8123
+    "home_sensitive": "confirm",  # cancelli, garage e serrature: «confirm» chiede conferma a voce, «block» li disattiva
+    "home_exclude": "",  # dispositivi che JARVIS non deve toccare: nomi o entity_id separati da virgola
     "groq_api_key": "",
     "gemini_api_key": "",
     "cartesia_api_key": "",
     "cartesia_admin_key": "",
     "tavily_api_key": "",
+    "home_token": "",
 }
 SECRETS = {
     "groq_api_key": "GROQ_API_KEY",
@@ -40,12 +45,14 @@ SECRETS = {
     "cartesia_api_key": "CARTESIA_API_KEY",
     "cartesia_admin_key": "CARTESIA_ADMIN_API_KEY",  # facoltativa: serve solo a leggere il saldo crediti
     "tavily_api_key": "TAVILY_API_KEY",  # ricerca sul web
+    "home_token": "HOME_ASSISTANT_TOKEN",  # token di accesso a lunga durata di Home Assistant
 }
 CHOICES = {
     "provider": {"groq", "gemini", "ollama"},
     "tts_engine": {"auto", "supertonic", "piper", "cartesia"},
     "quality": {5, 8, 12},
     "agenda_ai": {"local", "cloud"},
+    "home_sensitive": {"confirm", "block"},
 }
 
 
@@ -141,8 +148,10 @@ class Settings:
                 value = min(1.5, max(0.8, value))
             if name == "wake_phrases":
                 value = value[:200]
-            if name == "mail_vip":
+            if name in ("mail_vip", "home_exclude"):
                 value = value[:500]
+            if name == "home_url":
+                value = value[:200]
             if name == "mail_days":
                 value = min(30, max(1, value))
             if name == "timezone" and value:

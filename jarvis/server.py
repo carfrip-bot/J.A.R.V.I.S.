@@ -13,6 +13,8 @@ from . import __version__
 from .agenda.accounts import AccountError, AccountStore
 from .agenda.agent import AgendaAgent
 from .agenda.models import SourceError
+from .home.models import HomeError
+from .home.service import HomeService
 from .agenda.service import AgendaService
 from .config import GEMINI_MODELS, GROQ_MODELS, HISTORY_LIMIT, JARVIS_SYSTEM_PROMPT, OLLAMA_MODELS, WEB_DIR
 from .llm import LLMError, LLMRouter, installed_ollama_models
@@ -29,6 +31,9 @@ STATE = web.AppKey("state", object)
 # Il testo vero resta nella cronologia sotto «private», per chi gestisce l'agenda e per il registro a schermo.
 PRIVATE_QUESTION = "(Domanda dell'utente sulla sua agenda o posta.)"
 PRIVATE_NOTE = "(Ho risposto su agenda o posta: il contenuto non è riportato nella conversazione.)"
+# Domotica: chi c'è in casa, che cosa è aperto o acceso non va ai modelli cloud nei turni successivi.
+PRIVATE_HOME_QUESTION = "(Comando o domanda dell'utente sulla casa.)"
+PRIVATE_HOME_NOTE = "(Ho eseguito o riferito un comando per la casa: il dettaglio resta sul computer.)"
 WINDOW_CLOSED_AFTER = 20  # secondi senza finestre collegate (un ricarico si ricollega in pochi secondi)
 CSP = (
     "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -44,6 +49,7 @@ class State:
         self.llm = LLMRouter(self.settings, on_change=self.llm_changed)
         self.accounts = AccountStore()
         self.agenda = AgendaService(self.accounts, self.settings)
+        self.home = HomeService(self.settings)
         self.agent = AgendaAgent(self.agenda, self.settings, cloud_chat=self.llm.cloud_messages)
         self.web = WebSearch(self.settings, self.llm)
         self.ms_flows: dict[str, asyncio.Task] = {}
@@ -65,6 +71,7 @@ class State:
             "model": self.llm.status()["model"],
             "llm": self.llm.status(),
             "agenda": self.agenda.summary(),
+            "home": {"enabled": self.home.enabled()},
             "memory_count": self.memory.count(),
             "voice_status": self.voice_status,
             "tts": self.tts.status(),
@@ -154,7 +161,7 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
     queue: asyncio.Queue = asyncio.Queue()
     speaker = None
     chunker = SentenceChunker()
-    reply, private = "", False
+    reply, private, home = "", False, None
     sources: list[dict] = []
     web = None
     try:
@@ -166,18 +173,21 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
         try:
             # Agenda e posta hanno un percorso a parte: modello locale o cloud secondo la scelta dell'utente.
             previous = state.history[:-1]
+            # La casa viene per prima: un comando («accendi la luce») o una conferma («sì») non devono finire altrove.
+            if state.home.enabled():
+                home = await state.home.reply(prompt, previous, notify)
             agenda = None
             # Una bozza in corso ha la precedenza sul notiziario («buone notizie» può essere il testo della mail).
             web_first = state.web.explicit(prompt) or (state.web.headlines(prompt) and not state.agent.has_pending())
             route = {"tool": WEB_TOOL} if state.web.enabled() else {}  # una scelta sola fra posta, calendario e web
-            if state.settings["agenda_enabled"] and not web_first:
+            if home is None and state.settings["agenda_enabled"] and not web_first:
                 agenda = await state.agent.reply(prompt, previous, notify, route)
-            private = agenda is not None
+            private = agenda is not None or home is not None
             # Con una bozza a metà la frase può esserne il testo: va al web solo se lo chiede o vuole le notizie.
             if not private and (state.web.direct(prompt) or not state.agent.has_pending()):
                 web = await state.web.reply(prompt, previous, sources, notify, route.get("wanted"), route.get("query"))
             if private:
-                state.history[-1] = {"role": "user", "content": PRIVATE_QUESTION, "private": prompt}
+                state.history[-1] = {"role": "user", "content": PRIVATE_HOME_QUESTION if home is not None else PRIVATE_QUESTION, "private": prompt}
             else:
                 state.memory.add_entry(prompt, role="user", backend=state.llm.status()["active"])
             await send(ws, state.info())
@@ -191,9 +201,15 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
                 f"\nOggi è {date.today().isoformat()}. Non presentare come attuali notizie, risultati o prezzi che ricordi "
                 "a memoria: se non hai dati dal web, dillo."
             )
+            # Un modello che «racconta» di aver acceso una luce che non ha toccato è peggio di uno che dice di non poterlo fare.
+            system_prompt += (
+                "\nIn queste risposte non comandi nessun dispositivo di casa: non dire mai di aver acceso, spento, aperto o chiuso qualcosa. "
+                + ("Se te lo chiedono, suggerisci un comando preciso come «accendi la luce del soggiorno»."
+                   if state.home.enabled() else "La domotica non è collegata: si collega dalle impostazioni.")
+            )
             if voice:
                 speaker = asyncio.create_task(speak(state, ws, turn, queue, started))
-            async for delta in agenda or web or state.llm.stream(state.history, system_prompt, notify):
+            async for delta in home or agenda or web or state.llm.stream(state.history, system_prompt, notify):
                 if not reply:
                     elapsed = round((time.perf_counter() - started) * 1000)
                     await send(ws, {"type": "first_token", "turn": turn, "ms": elapsed})
@@ -219,7 +235,8 @@ async def run_turn(state: State, ws, turn: int, prompt: str, voice: bool):
         if speaker and not speaker.done():
             speaker.cancel()
         if reply:
-            entry = {"role": "assistant", "content": PRIVATE_NOTE, "private": reply} if private else {"role": "assistant", "content": reply}
+            note = PRIVATE_HOME_NOTE if home is not None else PRIVATE_NOTE
+            entry = {"role": "assistant", "content": note, "private": reply} if private else {"role": "assistant", "content": reply}
             if web is not None:
                 entry["web"] = True  # testo venuto da pagine web: non va al modello che ha gli strumenti
             state.history.append(entry)
@@ -374,6 +391,14 @@ async def delete_account(request: web.Request):
     return web.json_response({"accounts": state.accounts.public()})
 
 
+async def test_home(request: web.Request):
+    """Prova di connessione a Home Assistant con le impostazioni salvate."""
+    try:
+        return web.json_response({"ok": True, "message": await request.app[STATE].home.test()})
+    except HomeError as exc:
+        return web.json_response({"ok": False, "message": str(exc)})
+
+
 async def test_account(request: web.Request):
     try:
         return web.json_response({"ok": True, "message": await request.app[STATE].agenda.check(request.match_info["id"])})
@@ -508,12 +533,15 @@ async def background(app: web.Application):
     jobs = [warmup(), telemetry_loop(), state.load_wake(), watch_window(), state.tts.monitor()]
     if state.settings["agenda_enabled"]:
         jobs.append(state.agent.warmup())
+    if state.home.enabled():
+        jobs.append(state.home.warmup())  # il catalogo dei dispositivi è pronto prima del primo comando
     tasks = [asyncio.create_task(c) for c in jobs]
     yield
     await state.cancel_turn()
     for task in tasks:
         task.cancel()
     await state.agenda.close()
+    await state.home.close()
     await state.tts.close()
     state.wake.close()
 
@@ -537,6 +565,7 @@ def create_app(state: State | None = None) -> web.Application:
     app.router.add_post("/api/accounts", post_account)
     app.router.add_delete("/api/accounts/{id}", delete_account)
     app.router.add_post("/api/accounts/{id}/test", test_account)
+    app.router.add_post("/api/home/test", test_home)
     app.router.add_post("/api/accounts/{id}/microsoft/connect", connect_microsoft)
     app.router.add_post("/api/accounts/{id}/google/connect", connect_google)
     app.router.add_get("/api/memory", get_memory)

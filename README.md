@@ -213,6 +213,51 @@ iCal restano in sola lettura.
   che lo legge per rispondere non ha strumenti e non può eseguire nulla di ciò che vi è scritto.
 - Il fuso orario è quello del computer; per cambiarlo imposta `timezone` (es. `Europe/Rome`) in `jarvis_settings.json`.
 
+## Domotica (Home Assistant)
+
+JARVIS comanda la casa tramite **Home Assistant**, che resta il «cervello» domotico: gira su un'altra macchina (Raspberry Pi, mini PC,
+NAS, contenitore Docker), parla con i dispositivi (Shelly, Zigbee, Matter, Hue…) e JARVIS gli dà ordini via API REST con un token.
+L'app Android di Home Assistant non fa da server: è un client, utile per usarla a mano.
+
+Si attiva da Impostazioni → Domotica: indirizzo (es. `http://homeassistant.local:8123`), token (in Home Assistant: profilo → Sicurezza →
+Token di accesso a lunga durata, cifrato come le chiavi API) e «Salva e prova la connessione», che dice quanti dispositivi vede.
+
+Esempi: «accendi la luce della cucina», «spegni le luci del soggiorno», «chiudi le tapparelle», «porta la tapparella al 30 per cento»,
+«imposta il termostato a 21 gradi», «alza il riscaldamento di due gradi», «attiva la scena cinema», «spegni tutto», «accendi la luce
+del bagno e chiudi la tapparella», e poi «e in camera?». Domande: «è accesa la luce del bagno?», «quali luci sono accese?»,
+«quanti gradi ci sono in camera?», «ci sono finestre aperte?», «ho lasciato qualcosa di acceso?».
+
+**Come ragiona**
+- Il comando si capisce senza modello, subito. Una frase che non nomina nulla della casa («spegni il computer», «accendi la musica»)
+  non fa nemmeno una richiesta a Home Assistant.
+- Ogni parola della frase deve essere spiegata da un dispositivo o da una stanza: se non lo è, JARVIS dice che non trova quel dispositivo,
+  non ne sceglie uno simile. Se ne trova più d'uno chiede quale («Quale intendi: Lampadario o Lampada divano?») e accetta il nome,
+  «la seconda» o «tutte e due».
+- Dopo ogni comando **controlla lo stato** e dice «fatto» solo se è vero. Se il dispositivo non risponde lo dice; una tapparella in
+  movimento è «si sta chiudendo», non «chiusa»; un cancello a impulso è «impulso inviato», non «aperto».
+- Un relè Shelly che accende una luce (uno `switch` chiamato «Luce garage») è una luce per chi parla.
+- Non si comanda ciò che è ambiguo o rimandato: «non spegnere…», «domani alle 7 accendi…», «quando esco spegni…» non fanno nulla
+  (la programmazione si fa con le automazioni di Home Assistant).
+
+**Sicurezza**
+- Sbloccare una serratura, muovere un garage o azionare un cancello chiedono una conferma a voce («sì»), valida 60 secondi e solo se
+  segue subito la domanda. Uno alla volta. Dalle impostazioni si possono disattivare del tutto.
+- «Spegni tutto» spegne solo le luci. Allarme, script, automazioni e telecamere non si comandano (l'allarme si può solo leggere).
+- Nelle impostazioni si elencano i dispositivi da non toccare mai (nomi o `entity_id`).
+- Il contenuto dei comandi non va ai modelli cloud nei turni successivi, come per agenda e posta, e al modello viene detto di non
+  raccontare mai di aver acceso o spento qualcosa.
+
+**Provarlo senza Home Assistant**
+- `python tools/simulate_home.py`: conversazione da terminale con una casa simulata (guasti, server spento, tapparelle lente).
+- `python tools/fake_home_assistant.py`: un finto Home Assistant su `http://127.0.0.1:8124` (token `token-di-prova`) a cui puntare
+  JARVIS dalle impostazioni, per provare anche interfaccia e voce.
+- I test (`tests/test_home_*.py`) usano lo stesso simulatore.
+
+**Quando installi Home Assistant**: assegna i dispositivi alle stanze (JARVIS legge le stanze da Home Assistant: «la luce del
+soggiorno» funziona solo se la luce è nella stanza Soggiorno o si chiama così), dai nomi chiari («Luce cucina», «Tapparella camera
+da letto») e usa `http://` sulla rete di casa: un certificato HTTPS non valido fa fallire il collegamento. Se Home Assistant è
+molto vecchio e non legge le stanze, i comandi funzionano con i nomi dei dispositivi.
+
 ## Comandi
 
 `Spazio` parla / interrompi ascolto · `Invio` invia · `Esc` ferma tutto.
@@ -243,8 +288,10 @@ azzera, schermo intero.
 main.py          avvio server + browser
 jarvis/          server, llm, tts, memoria, telemetria, impostazioni
 jarvis/agenda/   posta e calendario: fonti, account, modello locale (agent.py), frasi di ripiego
+jarvis/home/     domotica: Home Assistant, frasi, risoluzione dei dispositivi, simulatore
 web/             index.html, style.css, app.js, reactor.js (reattore ARC), blueprint.js (sfondo),
                  armor3d.js + armor.bin (armatura 3D), voice.js, wake.js
 tools/           build_armor.py: converte un GLB con scheletro in web/armor.bin
+                 simulate_home.py, fake_home_assistant.py: provare la domotica senza Home Assistant
 tests/           python -m unittest discover -s tests
 ```

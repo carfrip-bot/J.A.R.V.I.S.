@@ -314,3 +314,7 @@ menu button.danger { background: #4a111a; border-color: var(--danger); }
 
 .sources { margin-top: 6px; font-size: .8em; opacity: .75; }
 .sources a { color: inherit; }
+#home-test { font: inherit; font-size: 11px; padding: 4px 10px; color: var(--ice); background: #07213f; border: 1px solid var(--blue-soft); cursor: pointer; align-self: flex-start; }
+#home-test:hover { border-color: var(--blue); }
+#home-status { min-height: 12px; overflow-wrap: anywhere; user-select: text; }
+#home-status.bad { color: var(--warn); }

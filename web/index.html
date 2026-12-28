@@ -369,6 +369,29 @@
       <label class="wide check"><input type="checkbox" name="web_search_enabled">
         <span>Ricerca sul web · con la chiave Tavily, il modello decide a ogni frase se cercare (le risposte partono un po' dopo). Il testo da cercare viene inviato a Tavily anche se il modello è locale</span>
       </label>
+      <div class="wide accounts">
+        <h3>DOMOTICA · HOME ASSISTANT</h3>
+        <label class="check"><input type="checkbox" name="home_enabled">
+          <span>Comanda la casa a voce («accendi la luce del soggiorno», «chiudi le tapparelle», «quanti gradi ci sono in camera»). JARVIS controlla che il comando sia riuscito prima di dire «fatto». Allarmi, script e automazioni non si comandano.</span>
+        </label>
+        <label>Indirizzo di Home Assistant
+          <input name="home_url" maxlength="200" autocomplete="off" placeholder="http://homeassistant.local:8123">
+        </label>
+        <label>Token di accesso a lunga durata <span data-has="home_token"></span>
+          <input type="password" name="home_token" autocomplete="off" placeholder="lascia vuoto per non cambiarlo">
+        </label>
+        <label>Cancelli, garage e serrature
+          <select name="home_sensitive">
+            <option value="confirm">Chiedi conferma a voce</option>
+            <option value="block">Disattivati</option>
+          </select>
+        </label>
+        <label>Dispositivi da non toccare (nomi o entity_id, separati da virgola)
+          <input name="home_exclude" maxlength="500" autocomplete="off" placeholder="es. caldaia, switch.congelatore">
+        </label>
+        <p class="tiny" id="home-status"></p>
+        <button type="button" id="home-test">Salva e prova la connessione</button>
+      </div>
       <label class="wide check"><input type="checkbox" name="wake_enabled">
         <span>Attivazione vocale (wake-word) · riconosciuta in locale, il microfono resta aperto</span>
       </label>
