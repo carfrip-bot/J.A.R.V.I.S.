@@ -72,6 +72,11 @@ class DetectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.detect(wake), ("ciao jarvis", "spegni la luce"))
         self.assertEqual(wake.asked, [False])
 
+    async def test_a_name_at_the_end_keeps_the_dictated_command(self):
+        wake = Fake("", "accendi la TV, Jarvis")
+        self.addCleanup(wake.close)
+        self.assertEqual(await wake.dictate(SHORT, PHRASES), "accendi la TV, Jarvis")
+
     async def test_dictation(self):
         for heard, command in (("Buonanotte.", "Buonanotte."), ("Ciao Jarvis, vediamo un film", "vediamo un film"), ("Eh.", "")):
             wake = Fake("", heard)

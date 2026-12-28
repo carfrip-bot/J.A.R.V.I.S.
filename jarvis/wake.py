@@ -20,6 +20,7 @@ MAX_PENDING = 2
 # Sono parole, non frasi intere, e «base» non le riceve: ascolta anche i rumori e non deve trovarci dei comandi.
 COMMAND_WORDS = "accendi, spegni, soundbar, TV, bajour"
 LONG_SEGMENT = SAMPLE_RATE * 5  # byte di 2,5 s: oltre, c'è probabilmente più del solo nome, anche se «base» non l'ha colto
+NAME = "jarvis"  # detto chiaro basta anche senza il resto della frase, che «base» spesso storpia («Betty Jarvis»)
 # Una parola sola dopo il nome vale come comando («buonanotte»), ma non un intercalare.
 _FILLERS = {"ciao", "jarvis", "ecco", "allora", "signore", "pronto", "grazie", "senti", "scusa", "dimmi"}
 
@@ -63,9 +64,16 @@ def _command(words: list[str]) -> str:
     return re.sub(r"^(accendi|spegni),", r"\1", " ".join(words), flags=re.IGNORECASE)
 
 
-def match_wake(transcript: str, phrases: list[str]) -> tuple[str, str] | None:
-    """Cerca una frase di attivazione all'inizio. Ritorna (frase, eventuale comando che segue)."""
+def match_wake(transcript: str, phrases: list[str], anywhere: bool = True) -> tuple[str, str] | None:
+    """Cerca la chiamata. Ritorna (frase, eventuale comando che segue).
+
+    All'inizio basta una somiglianza approssimativa. Con `anywhere` vale anche una frase ben riconosciuta più avanti
+    (prima può esserci la TV o un discorso, senza pause) e il solo nome, se esatto, fra le prime quattro parole."""
     tokens = [(w, n) for w in transcript.split() if (n := _normalize(w))]
+
+    def found(phrase: str, after: int) -> tuple[str, str]:
+        return phrase, _command([w for w, _ in tokens[after:]])
+
     for skip in (0, 1):  # tollera un intercalare iniziale ("ehi, ciao Jarvis")
         for phrase in phrases:
             wanted = _words(phrase)
@@ -73,8 +81,20 @@ def match_wake(transcript: str, phrases: list[str]) -> tuple[str, str] | None:
                 window = tokens[skip : skip + size]
                 if size < 1 or len(window) != size or not _similar([n for _, n in window], wanted):
                     continue
-                rest = [w for w, _ in tokens[skip + size :]]
-                return phrase, _command(rest)
+                return found(phrase, skip + size)
+    if not anywhere:
+        return None
+    for i in range(len(tokens)):
+        for phrase in phrases:
+            wanted = _words(phrase)
+            window = tokens[i : i + len(wanted)]
+            # Una frase di una parola sola, cercata ovunque, scatterebbe di continuo.
+            if len(wanted) > 1 and len(window) == len(wanted) and all(_ratio(n, w) >= 0.8 for (_, n), w in zip(window, wanted)):
+                return found(phrase, i + len(wanted))
+    for i, (_, heard) in enumerate(tokens[:4]):
+        for phrase in phrases:
+            if heard == NAME and _words(phrase)[-1] == NAME:
+                return found(phrase, i + 1)
     return None
 
 
@@ -174,7 +194,7 @@ class WakeDetector:
         if not self._valid(pcm):
             return ""
         text = await self._run(pcm, phrases, accurate=True)
-        found = match_wake(text, phrases)  # il nome ripetuto non fa parte del comando
+        found = match_wake(text, phrases, anywhere=False)  # il nome ripetuto all'inizio non fa parte del comando
         return found[1] if found else _command(text.split())
 
     def close(self):

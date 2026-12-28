@@ -86,7 +86,8 @@ Una chiave rifiutata (401/403) sospende Cartesia finché non la cambi o premi «
 ## Wake-word
 
 È attiva di default (si può spegnere da Impostazioni). Le frasi sono libere, separate da virgola; il valore iniziale è
-`ciao jarvis, svegliati jarvis`. Si può dire il comando nello stesso fiato: «ciao Jarvis, che ore sono?», anche di una parola sola
+`ciao jarvis, svegliati jarvis`. La frase viene riconosciuta anche dopo altro parlato (la TV, un discorso senza pause), e basta il solo
+«Jarvis» se è chiaro e fra le prime quattro parole: capita quindi che si attivi quando qualcuno lo nomina. Si può dire il comando nello stesso fiato: «ciao Jarvis, che ore sono?», anche di una parola sola
 («ciao Jarvis, buonanotte»).
 Dopo l'attivazione, a ogni risposta si torna in ascolto senza ripetere la frase; dopo qualche secondo
 di silenzio (o con `Esc`) si torna ad aspettare la wake-word.
