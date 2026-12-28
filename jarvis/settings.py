@@ -35,7 +35,10 @@ DEFAULTS = {
     # soundbar (cambiarle non invia alcun segnale), lettori comandati solo dagli script, prese del PC e del mobile TV.
     "home_exclude": (
         "input_boolean.tv_accesa, input_boolean.soundbar_accesa, media_player.soggiorno_lg_soundbar, "
-        "media_player.soggiorno_renderer_tv, switch.studio_pc_presa, switch.1000a53abc_power"
+        "media_player.soggiorno_renderer_tv, switch.studio_pc_presa, switch.1000a53abc_power, "
+        # scene Tuya del soggiorno, sostituite dagli script che comandano anche la lampada divano
+        "scene.soggiorno_luce_ambiente_cena, scene.soggiorno_luce_ambiente_film, scene.soggiorno_luci_normali_sala, "
+        "scene.soggiorno_luce_normale_sala, scene.soggiorno_luci_calde_sala"
     ),
     # frasi chiave: «frase, altra frase = script.nome; …». Valgono solo se lo script o la scena esiste in Home Assistant.
     "home_routines": (
@@ -44,9 +47,11 @@ DEFAULTS = {
         "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
         "accendi la tv = script.tv_accendi + script.soundbar_accendi; spegni la tv = script.tv_spegni; "
         "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni; "
-        "mangiamo, è ora di cena = scene.soggiorno_luce_ambiente_cena; "
+        "luci calde, luci più calde, un po' di atmosfera, atmosfera, mangiamo, è ora di cena, luce ambiente cena = script.luce_ambiente_cena; "
+        "luce ambiente film = script.luce_ambiente_film; "
         "cucina, accendi cucina, accendi luce cucina, accendi luci cucina = scene.cucina_luce_ambiente_cucina; "
-        "luci, accendi le luci = scene.soggiorno_luci_normali_sala"
+        "luci, accendi le luci, accendi le luci del soggiorno, accendi le luci in sala, luci normali, luce soggiorno normale"
+        " = script.luce_soggiorno_normale"
     ),
     "groq_api_key": "",
     "gemini_api_key": "",
@@ -69,6 +74,10 @@ OLD_DEFAULTS = {
         "mangiamo, è ora di cena = scene.soggiorno_luce_ambiente_cena; "
         "cucina, accendi cucina, accendi luce cucina, accendi luci cucina = scene.cucina_luce_ambiente_cucina; "
         "luci, accendi le luci = scene.soggiorno_luci_normali_sala",
+    ),
+    "home_exclude": (
+        "input_boolean.tv_accesa, input_boolean.soundbar_accesa, media_player.soggiorno_lg_soundbar, "
+        "media_player.soggiorno_renderer_tv, switch.studio_pc_presa, switch.1000a53abc_power",
     ),
 }
 SECRETS = {

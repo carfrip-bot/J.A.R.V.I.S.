@@ -63,6 +63,8 @@ def scenes_house():
     sim = house()
     for entity_id, name in SCENES.items():
         sim.entities[entity_id] = _state(entity_id, "2026-12-01T20:00:00+00:00", friendly_name=name)
+    for name in ("luce_ambiente_cena", "luce_ambiente_film", "luce_soggiorno_normale"):
+        sim.entities[f"script.{name}"] = _state(f"script.{name}", "off", friendly_name=name.replace("_", " ").title())
     entity = _state("script.soundbar_accendi", "off", friendly_name="Soundbar accendi")
     sim.entities["script.soundbar_accendi"] = entity
     sim.entities["script.tv_accendi"] = _state("script.tv_accendi", "off", friendly_name="TV accendi")
@@ -81,21 +83,21 @@ class HouseRulesTests(HomeCase):
         self.assertEqual(reply, ["Ho avviato «TV accendi» e «Soundbar accendi»."])
 
     async def test_dinner_and_kitchen(self):
-        for phrase in ("mangiamo", "È ora di cena!"):
-            self.assertEqual((await self.started(phrase))[1], ["scene.soggiorno_luce_ambiente_cena"], phrase)
+        for phrase in ("mangiamo", "È ora di cena!", "luci più calde", "un po' di atmosfera"):
+            self.assertEqual((await self.started(phrase))[1], ["script.luce_ambiente_cena"], phrase)
         for phrase in ("cucina", "accendi cucina", "accendi luce cucina", "accendi le luci della cucina", "accendi la luce in cucina"):
             self.assertEqual((await self.started(phrase))[1], ["scene.cucina_luce_ambiente_cucina"], phrase)
 
     async def test_some_lights_means_the_normal_scene(self):
         for phrase in ("luci", "accendi le luci", "puoi accendere le luci per favore", "accendimi le lampade",
-                       "accendi un po' di luci", "accendi qualche luce"):
-            self.assertEqual((await self.started(phrase))[1], ["scene.soggiorno_luci_normali_sala"], phrase)
+                       "accendi un po' di luci", "accendi qualche luce", "accendi le luci del soggiorno"):
+            self.assertEqual((await self.started(phrase))[1], ["script.luce_soggiorno_normale"], phrase)
 
     async def test_named_lights_stay_normal(self):
-        for phrase in ("accendi tutte le luci", "accendi le luci del soggiorno", "accendi le luci in camera", "spegni le luci",
+        for phrase in ("accendi tutte le luci", "accendi le luci in camera", "spegni le luci",
                        "spegni la luce della cucina"):
             calls = (await self.started(phrase))[1]
-            self.assertFalse([c for c in calls if "scene." in str(c)], phrase)
+            self.assertFalse([c for c in calls if "scene." in str(c) or "script." in str(c)], phrase)
             self.assertTrue(calls, phrase)
 
     async def test_an_answer_to_a_question_is_not_a_key_phrase(self):
@@ -119,6 +121,10 @@ class HouseRulesTests(HomeCase):
             self.settings.path.write_text(json.dumps({"home_routines": old}), encoding="utf-8")
             upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
             self.assertEqual(upgraded["home_routines"], DEFAULTS["home_routines"])
+        for old in OLD_DEFAULTS["home_exclude"]:
+            self.settings.path.write_text(json.dumps({"home_exclude": old}), encoding="utf-8")
+            upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
+            self.assertEqual(upgraded["home_exclude"], DEFAULTS["home_exclude"])
 
 
 class AbatJourTests(HomeCase):
