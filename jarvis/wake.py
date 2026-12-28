@@ -16,6 +16,9 @@ MIN_BYTES, MAX_BYTES = int(SAMPLE_RATE * 0.3) * 2, SAMPLE_RATE * 10 * 2
 MODEL = "base"
 COMMAND_MODEL = "small"
 MAX_PENDING = 2
+# Aiuta la seconda trascrizione: senza, «small» storpia i comandi («spendi la sonba» per «spegni la soundbar»).
+# Sono parole, non frasi intere, e «base» non le riceve: ascolta anche i rumori e non deve trovarci dei comandi.
+COMMAND_WORDS = "accendi, spegni, soundbar, TV, bajour"
 LONG_SEGMENT = SAMPLE_RATE * 5  # byte di 2,5 s: oltre, c'è probabilmente più del solo nome, anche se «base» non l'ha colto
 # Una parola sola dopo il nome vale come comando («buonanotte»), ma non un intercalare.
 _FILLERS = {"ciao", "jarvis", "ecco", "allora", "signore", "pronto", "grazie", "senti", "scusa", "dimmi"}
@@ -56,7 +59,8 @@ def _command(words: list[str]) -> str:
         word = _normalize(words[0])
         if len(word) < 4 or word in _FILLERS:
             return ""
-    return " ".join(words)
+    # «spegni, la soundbar»: la virgola dopo il verbo viene dall'elenco di parole suggerito al modello.
+    return re.sub(r"^(accendi|spegni),", r"\1", " ".join(words), flags=re.IGNORECASE)
 
 
 def match_wake(transcript: str, phrases: list[str]) -> tuple[str, str] | None:
@@ -122,8 +126,10 @@ class WakeDetector:
 
         self._load()
         audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
-        # Suggerisce solo il nome, non l'intera frase: così il rumore non la "inventa".
+        # Per riconoscere la chiamata si suggerisce solo il nome, non l'intera frase: così il rumore non la "inventa".
         names = " ".join(dict.fromkeys(p.split()[-1].title() for p in phrases))
+        if accurate:
+            names = f"{names}, {COMMAND_WORDS}"
         model = (self._command_model or self._model) if accurate else self._model
         segments, _ = model.transcribe(
             audio, language="it", beam_size=5 if accurate else 1, condition_on_previous_text=False,

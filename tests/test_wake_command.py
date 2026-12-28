@@ -33,6 +33,22 @@ class MatchTests(unittest.TestCase):
             self.assertEqual(match_wake(heard, PHRASES), ("ciao jarvis", ""), heard)
 
 
+class HintTests(unittest.TestCase):
+    def test_only_the_second_pass_knows_the_house_words(self):
+        hints = []
+        model = types.SimpleNamespace(transcribe=lambda audio, **options: (hints.append(options["hotwords"]), ([], None))[1])
+        wake = WakeDetector()
+        self.addCleanup(wake.close)
+        wake._model = wake._command_model = model
+        for accurate in (False, True):
+            wake._transcribe(SHORT, PHRASES, accurate)
+        self.assertEqual(hints[0], "Jarvis")
+        self.assertIn("soundbar", hints[1])
+
+    def test_the_comma_after_the_verb_is_dropped(self):
+        self.assertEqual(match_wake("Ciao Jarvis, spegni, la soundbar.", PHRASES), ("ciao jarvis", "spegni la soundbar."))
+
+
 class DetectTests(unittest.IsolatedAsyncioTestCase):
     async def detect(self, wake, pcm=SHORT):
         self.addCleanup(wake.close)
