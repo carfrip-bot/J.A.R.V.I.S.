@@ -40,6 +40,7 @@ DEFAULTS = {
     # frasi chiave: «frase, altra frase = script.nome; …». Valgono solo se lo script o la scena esiste in Home Assistant.
     "home_routines": (
         "buonanotte = script.buonanotte; "
+        "andiamo a letto, andiamo a dormire, letto = script.letto; "
         "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
         "accendi la tv = script.tv_accendi + script.soundbar_accendi; spegni la tv = script.tv_spegni; "
         "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni; "
@@ -61,6 +62,13 @@ OLD_DEFAULTS = {
         "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
         "accendi la tv = script.tv_accendi; spegni la tv = script.tv_spegni; "
         "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni",
+        "buonanotte = script.buonanotte; "
+        "vediamo un film, guardiamo un film, modalita cinema, attiva cinema, attiva la scena cinema = script.cinema; "
+        "accendi la tv = script.tv_accendi + script.soundbar_accendi; spegni la tv = script.tv_spegni; "
+        "accendi la soundbar = script.soundbar_accendi; spegni la soundbar = script.soundbar_spegni; "
+        "mangiamo, è ora di cena = scene.soggiorno_luce_ambiente_cena; "
+        "cucina, accendi cucina, accendi luce cucina, accendi luci cucina = scene.cucina_luce_ambiente_cucina; "
+        "luci, accendi le luci = scene.soggiorno_luci_normali_sala",
     ),
 }
 SECRETS = {

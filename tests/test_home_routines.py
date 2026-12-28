@@ -104,12 +104,21 @@ class HouseRulesTests(HomeCase):
         await talk.say("cucina")
         self.assertEqual([c for c in self.sim.calls if c[0] == "scene"], [])
 
+    async def test_bedtime(self):
+        for phrase in ("letto", "andiamo a letto", "Andiamo a dormire, Jarvis"):
+            sim = scenes_house()
+            sim.entities["script.letto"] = _state("script.letto", "off", friendly_name="Letto")
+            talk = self.build(sim)
+            self.assertEqual(await talk.say(phrase), ["Ho avviato «Letto»."], phrase)
+            self.assertEqual([data["entity_id"] for _, _, data in self.sim.calls], ["script.letto"], phrase)
+
     def test_old_saved_default_is_upgraded(self):
         from jarvis.settings import OLD_DEFAULTS
         self.build()
-        self.settings.path.write_text(json.dumps({"home_routines": OLD_DEFAULTS["home_routines"][0]}), encoding="utf-8")
-        upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
-        self.assertEqual(upgraded["home_routines"], DEFAULTS["home_routines"])
+        for old in OLD_DEFAULTS["home_routines"]:
+            self.settings.path.write_text(json.dumps({"home_routines": old}), encoding="utf-8")
+            upgraded = Settings(self.settings.path, key_path=self.settings.path.with_name("master.key"))
+            self.assertEqual(upgraded["home_routines"], DEFAULTS["home_routines"])
 
 
 class AbatJourTests(HomeCase):
