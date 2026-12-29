@@ -180,6 +180,13 @@ case "$ai_choice" in
   *) echo "Nessuna scelta: resta il modello offline (senza scaricarlo ora). Puoi cambiare da Impostazioni." ;;
 esac
 if [[ "$ai_choice" == 1 ]]; then
+  # l'installer di Ollama vuole curl e zstd, che un Ubuntu nuovo può non avere
+  if command -v apt-get >/dev/null 2>&1 && { ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; }; then
+    SUDO=()
+    [[ "$EUID" -eq 0 ]] || SUDO=(sudo)
+    "${SUDO[@]}" apt-get update || true
+    "${SUDO[@]}" apt-get install -y curl zstd
+  fi
   if ! command -v curl >/dev/null 2>&1; then
     echo "Per installare Ollama serve curl, ma non è disponibile. Installa curl e rilancia l'installer."
     exit 1
