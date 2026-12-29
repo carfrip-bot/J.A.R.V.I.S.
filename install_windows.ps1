@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
+# La libreria della voce (ONNX Runtime) non deve mandare dati d'uso a Microsoft.
+$env:ORT_DISABLE_TELEMETRY = "1"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 

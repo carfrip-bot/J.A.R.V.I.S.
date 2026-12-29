@@ -1,5 +1,10 @@
 """Scarica e verifica i modelli locali voce e riconoscimento di JARVIS."""
 
+import os
+
+# ONNX Runtime (voce e riconoscimento) manda di suo dati d'uso a Microsoft: spento, e va fatto prima che si carichi.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 from faster_whisper import WhisperModel
 from supertonic import TTS
 

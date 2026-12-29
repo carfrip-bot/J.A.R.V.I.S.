@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+# ONNX Runtime (voce e riconoscimento) manda di suo dati d'uso a Microsoft: spento, e va fatto prima che si carichi.
+export ORT_DISABLE_TELEMETRY=1
 
 python_ok() {
   command -v "$1" >/dev/null 2>&1 || return 1
@@ -110,7 +112,8 @@ if [[ -x "$VENV/bin/python" ]] && ! python_ok "$VENV/bin/python"; then
   echo "L'ambiente .jarvis_venv esistente non è valido o usa una versione Python fuori dal supporto (3.10–3.13). Rimuovi solo la cartella .jarvis_venv e rilancia l'installer."
   exit 1
 fi
-if [[ ! -x "$VENV/bin/python" ]]; then
+# Senza pip è il resto di un tentativo fallito (su Debian/Ubuntu manca python3-venv): va completato, non tenuto.
+if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
   echo "Creo l'ambiente Python isolato..."
   if ! "$PYTHON" -m venv "$VENV"; then
     if [[ "$OS" == Linux* ]] && command -v apt-get >/dev/null 2>&1; then
@@ -118,6 +121,8 @@ if [[ ! -x "$VENV/bin/python" ]]; then
       SUDO=()
       [[ "$EUID" -eq 0 ]] || SUDO=(sudo)
       PY_VERSION="$("$PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+      # elenco dei pacchetti vuoto o vecchio: l'installazione fallirebbe (un deposito irraggiungibile non deve fermare tutto)
+      "${SUDO[@]}" apt-get update || true
       if ! "${SUDO[@]}" apt-get install -y "python${PY_VERSION}-venv"; then
         "${SUDO[@]}" apt-get install -y python3-venv
       fi

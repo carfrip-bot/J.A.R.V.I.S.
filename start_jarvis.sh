@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VENV_PY="$ROOT/.jarvis_venv/bin/python"
+export ORT_DISABLE_TELEMETRY=1  # la libreria della voce non deve mandare dati d'uso a Microsoft
 
 if [[ ! -x "$VENV_PY" ]]; then
   echo "Ambiente JARVIS non trovato. Installa prima con: bash jarvis_install_macos_linux.sh"

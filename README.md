@@ -8,7 +8,7 @@ Assistente vocale con interfaccia olografica in italiano: server locale in Pytho
 
 - **Windows:** Windows 10/11 a 64 bit.
 - **macOS:** versione 13 o successiva.
-- **Linux:** 64 bit (x86_64 o ARM64; Raspberry Pi OS a 64 bit), con `apt` (Debian/Ubuntu), `dnf` (Fedora) o `pacman` (Arch) per l'installazione automatica. Altre distribuzioni richiedono Python e `venv` già installati.
+- **Linux:** 64 bit (x86_64 o ARM64; Raspberry Pi OS a 64 bit), con `apt` (Debian/Ubuntu), `dnf` (Fedora) o `pacman` (Arch) per l'installazione automatica. Altre distribuzioni richiedono Python e `venv` già installati. Per parlare con JARVIS serve Google Chrome o Microsoft Edge: con Firefox (quello preinstallato su Ubuntu) il microfono a pulsante non funziona.
 - Internet per installare le dipendenze e scaricare i modelli. Ollama e Gemma 4 E4B sono facoltativi e richiedono fino a circa 9,5 GB.
 
 ## Installazione
@@ -305,6 +305,9 @@ azzera, schermo intero.
   **Fai un backup di `master.key`**: se la perdi le chiavi cifrate non si recuperano e vanno reinserite
   (J.A.R.V.I.S. non ne crea una nuova da solo, e non cancella le chiavi cifrate che non riesce a leggere).
   Spostando J.A.R.V.I.S. su un altro PC copia anche `master.key`, oppure reinserisci le chiavi.
+
+La libreria che fa girare voce e riconoscimento in locale (ONNX Runtime) manderebbe di suo dati d'uso a Microsoft:
+JARVIS la spegne (`ORT_DISABLE_TELEMETRY=1`).
 
 ## Struttura
 

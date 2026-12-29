@@ -18,7 +18,8 @@ from jarvis.server import State, create_app
 
 def find_app_browser() -> str | None:
     """Chrome o Edge: servono per il riconoscimento vocale e la finestra in modalità app."""
-    for name in ("chrome", "msedge"):
+    # su Linux i comandi si chiamano google-chrome e microsoft-edge; Chromium non ha il riconoscimento vocale
+    for name in ("chrome", "msedge", "google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable"):
         if found := shutil.which(name):
             return found
     for base in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):

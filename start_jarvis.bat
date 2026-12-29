@@ -4,6 +4,8 @@ cd /d "%~dp0"
 
 set "VENV_DIR=.jarvis_venv"
 set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+rem La libreria della voce non deve mandare dati d'uso a Microsoft.
+set "ORT_DISABLE_TELEMETRY=1"
 
 if not exist "%VENV_PY%" (
     echo [ERRORE] Ambiente virtuale "%VENV_DIR%" non trovato in "%~dp0".
